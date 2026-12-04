@@ -10,6 +10,7 @@ config-file = ?"~/.config/ghostty/local.conf"
 
 # Font
 font-family = "JetBrainsMono Nerd Font"
+font-family = "Menlo"
 font-style = Regular
 
 # Window
