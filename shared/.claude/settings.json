@@ -9,6 +9,7 @@
   "theme": "dark-ansi",
   "editorMode": "vim",
   "effortLevel": "high",
+  "idleCompaction": false,
   "permissions": {
     "defaultMode": "plan"
   }
