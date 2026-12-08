@@ -95,6 +95,11 @@ if _have fzf; and _have bat
     alias ff 'fzf --preview "bat --style=numbers --color=always {}"'
 end
 
+# Markdown rendered at the terminal width; lowdown's lines can run a few columns past --term-width
+if _have lowdown
+    alias lwdn 'lowdown -Tterm --term-hpadding=2 --term-width=(math $COLUMNS - 4)'
+end
+
 # Directory navigation with zoxide
 if _have zoxide
     function zd

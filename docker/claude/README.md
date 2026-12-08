@@ -4,7 +4,7 @@ Isolated Claude Code environments running in Fedora containers with full dotfile
 
 ## What's inside
 
-**Base** (shared): Fish, tmux, neovim (with plugins), starship, eza, bat, fzf, zoxide, lazygit, direnv, glow, Nix (single-user, flakes enabled, with nix-direnv), Claude Code (native binary), and the spec-driven trio — [beads_rust](https://github.com/Dicklesworthstone/beads_rust) (`br`), [beads_viewer](https://github.com/Dicklesworthstone/beads_viewer) (`bv`) and [spex](https://github.com/dmitriyb/spexmachina), plus [faber](https://github.com/dmitriyb/faber) for `faber validate` only (no docker socket in the container, so `build`/`run` stay host-side).
+**Base** (shared): Fish, tmux, neovim (with plugins), starship, eza, bat, fzf, zoxide, lazygit, direnv, lowdown (`lwdn` renders markdown at the terminal width), Nix (single-user, flakes enabled, with nix-direnv), Claude Code (native binary), and the spec-driven trio — [beads_rust](https://github.com/Dicklesworthstone/beads_rust) (`br`), [beads_viewer](https://github.com/Dicklesworthstone/beads_viewer) (`bv`) and [spex](https://github.com/dmitriyb/spexmachina), plus [faber](https://github.com/dmitriyb/faber) for `faber validate` only (no docker socket in the container, so `build`/`run` stay host-side).
 
 **Personal**: + Zig and Rust. No MCP servers. Fast startup.
 
