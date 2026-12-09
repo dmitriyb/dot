@@ -2,7 +2,7 @@
 # Rust toolchain stays out of the image. Move to tpdf's release binaries once it publishes them.
 FROM fedora:latest AS tpdf
 ARG TPDF_REV=0f7afa499a13e614cb99fea46d5d42c50cc432ee
-RUN dnf install -y cargo gcc gcc-c++ make clang-libs fontconfig-devel git && dnf clean all
+RUN dnf install -y cargo gcc gcc-c++ make clang fontconfig-devel git && dnf clean all
 RUN cargo install --locked --git https://github.com/premiumfriedrice/tpdf --rev "$TPDF_REV" --root /opt/tpdf
 
 FROM fedora:latest
