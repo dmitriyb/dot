@@ -27,7 +27,7 @@ templates:
     invoke:   # inline over the built-in claude profile: session capture only
       session_dir: .claude/projects
       resume_argv: ["claude", "--continue"]
-    model: claude-sonnet-5
+    model: claude-sonnet-5-5
     effort: high
     skills: [implement, go-expert]
     skills_link: .claude/skills
@@ -59,7 +59,7 @@ templates:
     invoke:   # inline over the built-in claude profile: session capture only
       session_dir: .claude/projects
       resume_argv: ["claude", "--continue"]
-    model: claude-sonnet-5
+    model: claude-sonnet-5-5
     effort: high
     agent_optional: true           # done-cycle: the prelude skips the agent (FABER_SKIP_AGENT); finish-implement emits the sentinel
     skills: [implement, go-expert]
@@ -88,7 +88,7 @@ templates:
     invoke:   # inline over the built-in claude profile: session capture only
       session_dir: .claude/projects
       resume_argv: ["claude", "--continue"]
-    model: claude-opus-5
+    model: claude-opus-5-5
     effort: high
     skills: [review, go-expert]
     skills_link: .claude/skills
@@ -110,7 +110,7 @@ templates:
     invoke:   # inline over the built-in claude profile: session capture only
       session_dir: .claude/projects
       resume_argv: ["claude", "--continue"]
-    model: claude-sonnet-5
+    model: claude-sonnet-5-5
     effort: high
     agent_optional: true           # prepare-fix may resolve a pure `behind` cycle by itself and skip the agent
     skills: [fix, go-expert, implement]   # implement: the fix skill references its drift protocol rather than keeping a second copy
@@ -152,7 +152,7 @@ templates:
     # The agent runs ONLY on the exception branches (red CI, a stuck run, a
     # conflict) — the green path skips it entirely — so a capable model costs
     # almost nothing in aggregate and is worth it where judgement is needed.
-    model: claude-opus-5
+    model: claude-opus-5-5
     effort: high
     agent_optional: true           # the prelude may skip the agent (FABER_SKIP_AGENT=1)
     skills: [merge]

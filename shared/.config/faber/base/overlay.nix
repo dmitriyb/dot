@@ -25,13 +25,13 @@ let
   spexArch = if prev.stdenv.hostPlatform.isAarch64 then "arm64" else "amd64";
 
   # --- claude-code pin ---------------------------------------------------------
-  # Version from https://downloads.claude.ai/claude-code-releases/latest ; the
+  # Version from https://downloads.claude.ai/claude-code-releases/stable ; the
   # per-platform sha256 is manifest.json .platforms[<platform>].checksum (a real
   # sha256, no npm involved).
-  claudeVersion = "2.1.220";
+  claudeVersion = "2.1.332";
   claudeSha256 = {
-    "linux-x64"   = "674f61f20ff306f3100cf9200e4c36c4b70278b5bef2884549819b942a89c863";
-    "linux-arm64" = "159e4a51d796f3bf14677577100f7efb845611b1ceaf0c30cbd8d4650d942185";
+    "linux-x64"   = "a2df1f41bb00250992926420d0063f89b127cb81abdd284dbefb80c50ff1d026";
+    "linux-arm64" = "50c305fcb8912851ce774429131d94ed6f84edbe3d8d0ed7a59dade5d893acc0";
   };
 
   # --- spex pin ----------------------------------------------------------------
