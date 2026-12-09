@@ -1,10 +1,17 @@
+# tpdf (terminal PDF viewer) has no releases yet: built at a pinned commit in its own stage, so the
+# Rust toolchain stays out of the image. Move to tpdf's release binaries once it publishes them.
+FROM fedora:latest AS tpdf
+ARG TPDF_REV=0f7afa499a13e614cb99fea46d5d42c50cc432ee
+RUN dnf install -y cargo gcc gcc-c++ make clang-libs fontconfig-devel git && dnf clean all
+RUN cargo install --locked --git https://github.com/premiumfriedrice/tpdf --rev "$TPDF_REV" --root /opt/tpdf
+
 FROM fedora:latest
 
 # Install core tools from Fedora repos
 RUN dnf install -y \
     fish tmux neovim git gh eza fzf bat zoxide direnv lowdown \
     stow git-lfs openssh-clients curl procps-ng xz \
-    golang python3 \
+    golang python3 fontconfig \
     && dnf clean all
 
 # Bake GitHub's ed25519 host key. Verified at build time by cross-referencing
@@ -53,6 +60,9 @@ RUN curl -fsSL https://claude.ai/install.sh | bash
 # non-repo tools do. The module cache is dropped in-layer; only the binary is kept.
 RUN GOPATH=/home/dev/go go install github.com/jesseduffield/lazygit@latest \
     && GOPATH=/home/dev/go go clean -modcache
+
+# tpdf from its build stage above; fontconfig (installed above) is its runtime library.
+COPY --from=tpdf --chown=dev:dev /opt/tpdf/bin/tpdf /home/dev/.local/bin/tpdf
 
 # --- spec-driven workflow trio: br, bv, spex (both variants use them) ---------
 

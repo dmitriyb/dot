@@ -30,6 +30,7 @@ Personal configuration files managed with [GNU Stow](https://www.gnu.org/softwar
 sudo pacman -S stow fish tmux neovim starship btop git eza fzf bat zoxide direnv lazygit lowdown ffmpeg imagemagick docker jq python ttf-jetbrains-mono-nerd
 yay -S ghostty tmux-plugin-manager sesh-bin bazecor
 cargo install tuicr   # terminal code review; requires the Rust toolchain (rustup)
+cargo install --locked --git https://github.com/premiumfriedrice/tpdf --rev 0f7afa499a13e614cb99fea46d5d42c50cc432ee   # terminal PDF viewer; no releases yet, so a pinned commit: move to releases once tpdf publishes them
 ```
 
 #### macOS
@@ -38,6 +39,8 @@ cargo install tuicr   # terminal code review; requires the Rust toolchain (rustu
 brew install stow fish tmux neovim starship btop git eza fzf bat zoxide direnv lazygit lowdown ffmpeg imagemagick jq python3 tpm sesh
 brew install agavra/tap/tuicr
 brew install --cask ghostty docker font-jetbrains-mono-nerd-font
+brew install rustup && rustup default stable   # keg-only: add $(brew --prefix rustup)/bin and ~/.cargo/bin to PATH
+cargo install --locked --git https://github.com/premiumfriedrice/tpdf --rev 0f7afa499a13e614cb99fea46d5d42c50cc432ee   # terminal PDF viewer; no releases yet, so a pinned commit: move to releases once tpdf publishes them
 ```
 
 ### Setup
