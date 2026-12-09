@@ -80,6 +80,13 @@ pr="${PR:?bundle.env carries no PR}"
 review="$result/review.json"
 [ -f "$review" ] || die "review.json is ABSENT — the agent never wrote its review"
 
+# The skill writes a body only for a blocker with no diff line, so an all-inline
+# request-changes arrives empty; its one top-level line is derived here.
+if jq -e '.event == "request-changes" and ((.body // "") == "") and ((.comments // []) | length > 0)' "$review" >/dev/null 2>&1; then
+  jq '(.comments | length) as $n | .body = "Changes requested: \($n) inline blocker\(if $n == 1 then "" else "s" end)."' "$review" > "$review.tmp" \
+    && mv "$review.tmp" "$review" || die "could not fill the empty body of an all-inline request-changes review"
+fi
+
 jq -e '
   type == "object"
   and ((.event == "approve") or (.event == "request-changes") or (.event == "comment"))
