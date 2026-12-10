@@ -44,30 +44,30 @@ workflows:
               use: merge
               when: steps.review.verdict == "approved"    # post-loop ref = final iteration
               with: {repo: "${params.repo}", pr: "${steps.implement.pr}"}
-            - id: ci-fix
+            - id: ci_fix
               use: fix
               when: steps.merge.merged == false
               # blocked_by travels as typed data: prepare-fix merges the base in
               # on `behind`/`dirty` (the merger identity cannot commit), and a
               # clean `behind` needs no agent at all.
               with: {repo: "${params.repo}", pr: "${steps.implement.pr}", blocked_by: "${steps.merge.blocked_by}"}
-            # depends_on, not mere declaration order: without an edge the scheduler
-            # dispatches ci-fix and ci-review TOGETHER, and both are wrong at once.
-            # The reviewer judges code the fixer has not written yet — it spends
-            # its verdict on the unfixed tree, so it votes `changes` and never
-            # closes the bead that prepare-fix just reopened, and iteration 2's
-            # merge then refuses on the gate's bead-closed precondition. And both
-            # boxes ask the same hardware token for an SK signature at the same
-            # instant to clone, where the second request is refused outright
-            # (`agent refused operation`) and that step dies before its first hook.
-            # The cycle chain is sequential everywhere else, which is why this was
-            # the only place two agent boxes ever launched together, and why it
-            # stayed invisible until a red CI first reached the land loop.
-            - id: ci-review
-              use: review
-              depends_on: [ci-fix]
+            # The land fix is reviewed until approved before merge is tried again: a `changes`
+            # verdict that went straight to the next merge was refused there as merge_state.
+            # depends_on keeps the reviewer off the unfixed tree and off the token the fixer is using.
+            - id: ci_review_cycle
               when: steps.merge.merged == false
-              with: {repo: "${params.repo}", pr: "${steps.implement.pr}"}
+              depends_on: [ci_fix]
+              loop:
+                max: 3
+                until: steps.ci_review.verdict == "approved"
+                steps:
+                  - id: ci_review
+                    use: review
+                    with: {repo: "${params.repo}", pr: "${steps.implement.pr}"}
+                  - id: ci_refix
+                    use: fix
+                    when: steps.ci_review.verdict == "changes"
+                    with: {repo: "${params.repo}", pr: "${steps.implement.pr}"}
 
   # ---- epic: pull-loop — one full bead chain per cycle, until dry ----------
   # No up-front child enumeration: each cycle's implement-next box clones
@@ -113,18 +113,18 @@ workflows:
                     when: steps.review.verdict == "changes"
                     with: {repo: "${params.repo}", pr: "${steps.implement.pr}"}
             # Landing is a bounded loop, not a single shot: the merge step's
-            # prelude waits for CI and re-runs stuck jobs, but a genuinely red
+            # prelude waits for CI and re-runs stuck or failed jobs, but a genuinely red
             # build (or a conflict, or a stale base) is work for a fixer, and
             # merge itself can hand nothing back — it is the cycle's last step.
             # So merge settles OK with {merged:false, blocked_by:...} and this
             # loop routes it: fix, re-review, try to land again.
             #
-            # ci-fix's prelude REOPENS the bead, which makes merge_gate's
-            # bead-closed predicate refuse until ci-review closes it again — so
+            # ci_fix's prelude REOPENS the bead, which makes merge_gate's
+            # bead-closed predicate refuse until ci_review closes it again — so
             # the fix cannot land without passing a reviewer. The gate enforces
             # that, not this wiring.
             #
-            # max 2 = one land attempt, one fix→review round, one more attempt.
+            # max 2 = one land attempt, one fix and its review round, one more attempt.
             # Exhaustion is a step failure, exactly as review-cycle's max 5.
             - id: land
               loop:
@@ -135,17 +135,23 @@ workflows:
                     use: merge
                     when: steps.implement.done == false && steps.review.verdict == "approved"
                     with: {repo: "${params.repo}", pr: "${steps.implement.pr}"}
-                  - id: ci-fix
+                  - id: ci_fix
                     use: fix
                     when: steps.merge.merged == false
                     with: {repo: "${params.repo}", pr: "${steps.implement.pr}", blocked_by: "${steps.merge.blocked_by}"}
-                  # Ordering edge, same as the bead workflow's land loop above and
-                  # for the same two reasons: a reviewer that runs beside the fixer
-                  # judges the unfixed tree and leaves the reopened bead closed to
-                  # nobody, and two boxes cannot ask one hardware token for an SK
-                  # signature at the same instant.
-                  - id: ci-review
-                    use: review
-                    depends_on: [ci-fix]
+                  # Same review-until-approved round as the bead workflow's land loop above,
+                  # for the same reasons.
+                  - id: ci_review_cycle
                     when: steps.merge.merged == false
-                    with: {repo: "${params.repo}", pr: "${steps.implement.pr}"}
+                    depends_on: [ci_fix]
+                    loop:
+                      max: 3
+                      until: steps.ci_review.verdict == "approved"
+                      steps:
+                        - id: ci_review
+                          use: review
+                          with: {repo: "${params.repo}", pr: "${steps.implement.pr}"}
+                        - id: ci_refix
+                          use: fix
+                          when: steps.ci_review.verdict == "changes"
+                          with: {repo: "${params.repo}", pr: "${steps.implement.pr}"}

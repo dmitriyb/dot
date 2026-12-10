@@ -165,8 +165,31 @@ while :; do
 	nchecks="$(jq -r '.checks | length' <<<"$last_json")"
 
 	if [ -n "$failed" ]; then
-		hand_to_agent ci_red "Failing checks: $failed" \
-			"Pull their logs with: portitor pr logs --pr $pr"
+		# A red run is often one flaky job, and a fixer can only answer it with code. The gate
+		# re-runs the failed jobs and owns the attempt cap, so its refusal hands the red over.
+		red_attempt="$(jq -r '[.checks[] | select(.status == "COMPLETED")
+			| select((.conclusion | ascii_upcase) as $c | (["SUCCESS","SKIPPED","NEUTRAL"] | index($c)) | not)
+			| .runAttempt] | max // 0' <<<"$last_json")"
+		if [ "$red_attempt" = "${rerun_attempt:-}" ]; then
+			if [ $(( $(date +%s) - start )) -ge "$ceiling" ]; then
+				hand_to_agent ci_red "Failing checks: $failed" \
+					"A re-run of the failed jobs was requested at attempt $red_attempt and had not started within ${ceiling}s." \
+					"Pull their logs with: portitor pr logs --pr $pr"
+			fi
+			sleep "$poll"
+			continue
+		fi
+		_emit rerun pr="$pr" check="$failed" attempt="$red_attempt" result=requested reason=ci_red
+		echo "wait-checks: failing checks ($failed) at attempt $red_attempt; requesting a re-run of the failed jobs" >&2
+		if ! rerun_err="$(portitor pr rerun --pr "$pr" 2>&1 </dev/null)"; then
+			_emit rerun pr="$pr" check="$failed" attempt="$red_attempt" result=refused reason=ci_red
+			hand_to_agent ci_red "Failing checks: $failed" \
+				"The gate refused a re-run of the failed jobs: $rerun_err" \
+				"Pull their logs with: portitor pr logs --pr $pr"
+		fi
+		rerun_attempt="$red_attempt"
+		sleep "$poll"
+		continue
 	fi
 
 	case "$mss" in
