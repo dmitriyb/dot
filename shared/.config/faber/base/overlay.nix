@@ -3,13 +3,12 @@
 # ships Go 1.25.10 — the spexmachina checkout the box COMPILES needs go >= 1.25.0;
 # spex itself is no longer built here) as an overlay:
 #   final: prev: { <name> = ...; }
-# Provides the three tools NOT in nixpkgs — proven via `faber validate`:
-#   claude-code, br, spex   (git/openssh/go/gopls/coreutils/bash resolve natively).
+# Provides the tools NOT in nixpkgs — proven via `faber validate`:
+#   claude-code, br, bv, spex, tracker-merge   (git/openssh/go/gopls/coreutils/bash resolve natively).
 #
-# All three hashes below are REAL (spex is the v0.4.0 signed release, both arch
-# hashes off its manifest.json; claude-code round-trips a smoke; br is the v0.2.16
-# glibc release). Every asset carries verified arm64 and x86_64 hashes, so the box
-# builds on either architecture.
+# The release hashes below are the publishers' own (spex: the v0.4.0 manifest.json; br v0.7.6:
+# checksums.sha256; bv v0.29.1: checksums.txt; claude-code round-trips a smoke), one per architecture,
+# so the box builds on arm64 and amd64 alike.
 
 final: prev:
 
@@ -18,8 +17,9 @@ let
   arch = if prev.stdenv.hostPlatform.isAarch64 then "arm64" else "x64";
   platform = "linux-${arch}";   # dockerTools images are glibc, so no "-musl".
 
-  # beads_rust release arch token (its assets use arm64 / x86_64).
-  brArch = if prev.stdenv.hostPlatform.isAarch64 then "arm64" else "x86_64";
+  # beads_rust and beads_viewer release arch tokens (their assets use arm64 / amd64).
+  brArch = if prev.stdenv.hostPlatform.isAarch64 then "arm64" else "amd64";
+  bvArch = brArch;
 
   # spex release arch token (its assets use arm64 / amd64 — goreleaser naming).
   spexArch = if prev.stdenv.hostPlatform.isAarch64 then "arm64" else "amd64";
@@ -47,11 +47,82 @@ let
   };
 
   # --- br (beads_rust) pin -----------------------------------------------------
-  brVersion = "0.2.16";
+  # Hashes from the release's checksums.sha256; the GNU tarballs, autopatched below.
+  brVersion = "0.7.6";
   brSha256 = {
-    "arm64"  = "0lfch2p45cky01fakcrx2kwg6wl1lf1kwiqpwq0grsl3slqdrdc4";   # verified
-    "x86_64" = "19mirqrbcl2zzm3sm65rijms9glkjygnqk9kqzknd4gc9k2gn7j6";   # verified (nix-prefetch-url, arch host)
+    "arm64" = "22c27c037ceb9663d2d532c7974b81d2c0efbcdc48995dbff46589a1b31b2fab";
+    "amd64" = "56baae2df5e7cc6f6537e05fd5f560192a9d5ceb02659c61b10b9610b45eb3ef";
   };
+
+  # --- bv (beads_viewer) pin: triage-graph computes the epic's task graph with it ---
+  # Hashes from the release's checksums.txt; a static Go binary (CGO_ENABLED=0), so no autopatchelf.
+  bvVersion = "0.29.1";
+  bvSha256 = {
+    "arm64" = "a070ae2ad47df8607cbe4337820d0fc70b9f24dda3ee5383ff37c1a675a0dde6";
+    "amd64" = "08a1098406d8f3ef81ac2b692118a8cc59e8c36b4adcf86b1e3612e27887ca4b";
+  };
+  # The box's claude: tags the session's telemetry with the step's task input as faber.task, then runs the pinned wrapper.
+  # Written without ${ and flush left, so the Nix string is the script byte for byte and the phase3 tests run it as extracted.
+  claudeTaskAttr = ''
+#!@bash@
+t=$FABER_INPUT_TASK
+if [ -n "$t" ]; then
+  if [[ $t =~ ^[A-Za-z0-9._-]+$ ]]; then
+    if [ -n "$OTEL_RESOURCE_ATTRIBUTES" ]; then
+      OTEL_RESOURCE_ATTRIBUTES="$OTEL_RESOURCE_ATTRIBUTES,faber.task=$t"
+    else
+      OTEL_RESOURCE_ATTRIBUTES="faber.task=$t"
+    fi
+    export OTEL_RESOURCE_ATTRIBUTES
+  else
+    echo "claude: FABER_INPUT_TASK is not a task id; faber.task left unset" >&2
+  fi
+fi
+exec -a "$0" "@wrapped@" "$@"
+'';
+
+  # Git merge driver for the tracker (box git config: tracker-merge %O %A %B). The rule is the one portitor's gate recomputes
+  # a landing merge with: git's own text merge when it is clean, else per record id: the side that changed it, the shared value, or refusal.
+  trackerMerge = ''
+#!@bash@
+set -euo pipefail
+PATH=@path@
+base=$1 ours=$2 theirs=$3
+out=$(mktemp "$ours.XXXXXX")
+trap 'rm -f "$out"' EXIT
+rc=0
+@git@ merge-file -p --quiet "$ours" "$base" "$theirs" > "$out" || rc=$?
+if [ "$rc" -gt 127 ]; then
+  echo "tracker-merge: git merge-file failed ($rc)" >&2
+  exit 2
+fi
+if [ "$rc" -gt 0 ]; then
+  @jq@ -n -j --rawfile o "$base" --rawfile a "$ours" --rawfile b "$theirs" '
+    def recs: [split("\n")[] | select(length > 0) | {raw: ., v: fromjson}];
+    def byid: reduce .[] as $r ({};
+      ($r.v.id) as $id
+      | if ($id | type) != "string" then error("a record without a string id")
+        elif has($id) then error("record \($id) appears twice")
+        else .[$id] = $r end);
+    ($o | recs) as $O | ($a | recs) as $A | ($b | recs) as $B
+    | ($O | byid) as $oi | ($A | byid) as $ai | ($B | byid) as $bi
+    | [$A[].v.id] + [$B[].v.id | select($ai[.] == null)] + [$O[].v.id | select($ai[.] == null and $bi[.] == null)]
+    | [.[] as $id
+       | ($oi[$id].v) as $ov | ($ai[$id].v) as $av | ($bi[$id].v) as $bv
+       | if $av == $bv then $ai[$id]
+         elif $av == $ov then $bi[$id]
+         elif $bv == $ov then $ai[$id]
+         else error("record \($id) changed differently on both sides") end
+       | select(. != null) | .raw]
+    | if length == 0 then "" else join("\n") + "\n" end' > "$out" 2> "$out.err" || {
+    echo "tracker-merge: $(sed 's/^jq: error[^:]*: //' "$out.err")" >&2
+    rm -f "$out.err"
+    exit 1
+  }
+  rm -f "$out.err"
+fi
+cat "$out" > "$ours"
+'';
 in
 {
   # --- claude-code: Anthropic native release binary (no npm) -------------------
@@ -84,16 +155,32 @@ in
       install -Dm755 "$src" "$out/bin/.claude-unwrapped"
       # --inherit-argv0 preserves claude's argv[0]-based multi-call dispatch;
       # USE_BUILTIN_RIPGREP=0 + real rg on PATH avoids the embedded fast tool.
-      makeBinaryWrapper "$out/bin/.claude-unwrapped" "$out/bin/claude" \
+      makeBinaryWrapper "$out/bin/.claude-unwrapped" "$out/bin/.claude-wrapped" \
         --inherit-argv0 \
         --set DISABLE_AUTOUPDATER 1 \
         --set DISABLE_INSTALLATION_CHECKS 1 \
         --set USE_BUILTIN_RIPGREP 0 \
         --prefix PATH : ${final.lib.makeBinPath [ final.ripgrep final.procps final.bubblewrap final.socat ]}
+      # A shell layer: makeBinaryWrapper sets fixed values only, and faber.task comes from the step's input at run time.
+      substitute ${final.writeText "claude-task-attr" claudeTaskAttr} "$out/bin/claude" \
+        --subst-var-by bash ${final.bash}/bin/bash \
+        --subst-var-by wrapped "$out/bin/.claude-wrapped"
+      chmod 755 "$out/bin/claude"
       runHook postInstall
     '';
     meta.description = "Claude Code native CLI (pinned Anthropic release, Bun single-file executable)";
   };
+
+  # The tracker's merge driver, from the trackerMerge script above.
+  tracker-merge = final.runCommand "tracker-merge" { } ''
+    mkdir -p "$out/bin"
+    substitute ${final.writeText "tracker-merge" trackerMerge} "$out/bin/tracker-merge" \
+      --subst-var-by bash ${final.bash}/bin/bash \
+      --subst-var-by git ${final.git}/bin/git \
+      --subst-var-by jq ${final.jq}/bin/jq \
+      --subst-var-by path ${final.lib.makeBinPath [ final.coreutils final.gnused ]}
+    chmod 755 "$out/bin/tracker-merge"
+  '';
 
   # --- spex: prebuilt signed release from the spexmachina repo ------------------
   # v0.1.0 is spexmachina's first tagged release, so the box installs the published
@@ -116,7 +203,6 @@ in
   };
 
   # --- br (beads_rust): prebuilt glibc release, ELF autopatched ----------------
-  # The v0.2.16 asset is a .tar.gz containing a single `br` binary at the root.
   br = final.stdenv.mkDerivation {
     pname = "br";
     version = brVersion;
@@ -132,6 +218,18 @@ in
     buildInputs = [ final.stdenv.cc.cc.lib ];
     installPhase = ''install -Dm755 br "$out/bin/br"'';
     meta.description = "beads_rust issue tracker CLI";
+  };
+
+  bv = final.stdenv.mkDerivation {
+    pname = "bv";
+    version = bvVersion;
+    src = final.fetchurl {
+      url = "https://github.com/Dicklesworthstone/beads_viewer/releases/download/v${bvVersion}/bv_${bvVersion}_linux_${bvArch}.tar.gz";
+      sha256 = bvSha256.${bvArch};
+    };
+    sourceRoot = ".";
+    installPhase = ''install -Dm755 bv "$out/bin/bv"'';
+    meta.description = "beads_viewer: the tracker's dependency graph, for triage-graph";
   };
 
   # --- portitor-client: the box's ONLY GitHub channel ---------------------------

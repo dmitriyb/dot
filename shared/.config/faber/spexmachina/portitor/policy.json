@@ -36,6 +36,9 @@
     "rerun": [
       "merger"
     ],
+    "register": [
+      "merger"
+    ],
     "merge": [
       "merger"
     ],
@@ -171,6 +174,10 @@
   "identity_only_roles": [
     "merger"
   ],
+  "landing_queue": {
+    "lease_seconds": 120,
+    "mechanical_merge": true
+  },
   "default_branch": "main",
   "require_up_to_date_with_default": true
 }

@@ -1,0 +1,57 @@
+#!/bin/bash
+# prelude (triage) — runs IN the box, cwd = the fresh clone of the default branch.
+# Turns the epic's open children into faber's generate items from bv's graph of the clone's tracker: output.json is {"graph":{"items":[{id,deps}]}}, read by `source: ${steps.triage.graph}`; the agent is skipped.
+set -euo pipefail
+
+# --- diagnostics ------------------------------------------------------------
+# Duplicated in every hook on purpose: faber bakes ONE FILE PER PHASE into the image, so a sibling helper is unreachable (hooks.yaml).
+_hook="triage-graph"
+_hooks_dir="${FABER_RESULT_DIR:-}/hooks"
+if [ -n "${FABER_RESULT_DIR:-}" ] && mkdir -p "$_hooks_dir" 2>/dev/null; then
+	exec 2> >(tee -a "$_hooks_dir/$_hook.log" >&2)
+else
+	_hooks_dir=""
+fi
+_emit() {
+	[ -n "${_hooks_dir:-}" ] || return 0
+	_e="$1"; shift
+	jq -cn --arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg hook "$_hook" --arg event "$_e" --args \
+		'{ts:$ts,hook:$hook,event:$event} + ($ARGS.positional|map(split("=")|{(.[0]):(.[1:]|join("="))})|add // {})' \
+		"$@" >> "$_hooks_dir/events.jsonl" 2>/dev/null || true
+}
+
+die() { echo "triage-graph: $*" >&2; _emit refused "detail=$*"; exit 1; }
+epic="${FABER_INPUT_EPIC:?FABER_INPUT_EPIC is required}"
+bundle="${FABER_BUNDLE_DIR:?FABER_BUNDLE_DIR is required}"
+result="${FABER_RESULT_DIR:?FABER_RESULT_DIR is required}"
+
+# faber ignores deps that name no item, so an open blocker outside the epic would be dropped in silence; it is refused here instead.
+adapter='
+.scope.graph_root as $root
+| .adjacency as $g
+| ($g.nodes | map(select(.status != "closed")) | map(.id)) as $open
+| [$g.edges[] | select(.type == "parent-child" and .to == $root and (.from as $f | $open | index($f))) | .from] as $kids
+| [$kids[] as $k | {id: $k, deps: ([$g.edges[] | select(.type == "blocks" and .from == $k and (.to as $t | $open | index($t))) | .to] | unique)}] as $items
+| [$items[] | .id as $k | .deps[] | select(. as $d | $kids | index($d) | not) | "\($k) is blocked by open \(.) outside \($root)"] as $outside
+| [$g.edges[] | select(.type == "blocks" and .from == $root and (.to as $t | $open | index($t))) | "\($root) itself is blocked by open \(.to)"] as $epic
+| ($epic + $outside) as $refusals
+| if ($refusals | length) > 0 then error($refusals | join("; ")) else {items: ($items | sort_by(.id))} end
+'
+
+bverr="$(mktemp)"
+graph="$(BV_NO_CACHE=1 bv --robot-graph --graph-root "$epic" -f json 2>"$bverr")" \
+	|| die "bv --robot-graph --graph-root $epic failed: $(cat "$bverr")"
+rm -f "$bverr"
+
+items="$(jq -c "$adapter" <<<"$graph" 2>&1)" || die "refusing epic $epic: ${items#jq: error (at <stdin>:*): }"
+n="$(jq '.items | length' <<<"$items")"
+
+jq -c '{graph: .}' <<<"$items" > "$result/output.json"
+{
+	echo "# Triage of epic $epic: $n open tasks"
+	jq -r '.items[] | "- \(.id)" + (if (.deps | length) > 0 then " after \(.deps | join(", "))" else "" end)' <<<"$items"
+} > "$bundle/CONTEXT.md"
+echo "FABER_SKIP_AGENT=1" > "$bundle/bundle.env"
+
+_emit items "epic=$epic" "count=$n"
+echo "triage-graph: epic $epic: $n open tasks"

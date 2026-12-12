@@ -44,7 +44,7 @@ _emit() {
 }
 
 die() { echo "claim-bead: $*" >&2; exit 1; }
-bead="${FABER_INPUT_BEAD:?FABER_INPUT_BEAD is required}"
+bead="${FABER_INPUT_TASK:?FABER_INPUT_TASK is required}"
 bundle="${FABER_BUNDLE_DIR:?FABER_BUNDLE_DIR is required}"
 
 default_branch() {
@@ -62,11 +62,6 @@ br sync --import-only >/dev/null 2>&1 || true
 
 json="$(br show "$bead" --json)" || die "br show $bead failed"
 [ "$(jq 'length' <<<"$json")" -gt 0 ] || die "bead $bead not found"
-# No cleanup guard here: the context hook already refused this bead if its node
-# is removed, and it decided that on the resolver's {"removed": true}, not on
-# the retired `spex:cleanup` label the plan-era builder no longer emits. A guard
-# keyed on that label would pass every new cleanup bead while looking like it
-# checked something.
 status="$(jq -r '.[0].status' <<<"$json")"
 case "$status" in
   open|ready) ;;

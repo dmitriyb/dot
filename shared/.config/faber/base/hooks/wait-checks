@@ -16,6 +16,11 @@
 # `allow_rerun_failed` is false). A refusal is how this hook learns the cap was
 # reached — box-side limits would be advisory, so the gate owns them.
 #
+# Landing queue: portitor merges only the head of its queue. This hook registers the PR, waits for the
+# head, merges the PR's base into the branch (tracker-merge resolves .beads/issues.jsonl record by record;
+# the gate accepts the merger's signature on that merge only when it recomputes the same result), pushes,
+# and keeps its lease through CI. Every hand-off to the agent leaves the queue first.
+#
 # Outcome, written to $FABER_BUNDLE_DIR:
 #   landable  -> FABER_SKIP_AGENT=1 in bundle.env; the postlude lands the PR
 #   otherwise -> BLOCKED_BY + CONTEXT.md for the agent, which decides whether to
@@ -62,7 +67,8 @@ _emit() {
 		"$@" >> "$_hooks_dir/events.jsonl" 2>/dev/null || true
 }
 
-die() { echo "wait-checks: $*" >&2; exit 1; }
+in_queue=0
+die() { leave; echo "wait-checks: $*" >&2; exit 1; }
 
 pr="${FABER_INPUT_PR:?FABER_INPUT_PR is required}"
 bundle="${FABER_BUNDLE_DIR:?FABER_BUNDLE_DIR is required}"
@@ -76,8 +82,48 @@ appear="${CHECKS_APPEAR_SECONDS:-60}"      # how long an EMPTY rollup means "not
 settle="${CHECKS_SETTLE_SECONDS:-90}"      # how long a non-CLEAN state on an all-green PR reads as forge lag (see the loop)
 api_tries="${CHECKS_API_TRIES:-3}"         # a checks read is a network hop; one blip must not decide the step
 api_retry="${CHECKS_API_RETRY_SECONDS:-5}"
+queue_ceiling="${QUEUE_CEILING_SECONDS:?QUEUE_CEILING_SECONDS is required (run.env of the merge template)}"
 
 command -v portitor >/dev/null 2>&1 || die "the portitor client is not on PATH"
+command -v tracker-merge >/dev/null 2>&1 || die "tracker-merge is not on PATH"
+
+# register [--leave]: one queue call, retried like a checks read; prints portitor's {"pr","position","head","length","lease_seconds"}.
+register() {
+	local n=1 out=""
+	while :; do
+		if out="$(portitor pr register --pr "$pr" "$@" </dev/null)"; then
+			printf '%s' "$out"
+			return 0
+		fi
+		[ "$n" -lt "$api_tries" ] || return 1
+		echo "wait-checks: portitor pr register --pr $pr $* failed (attempt $n/$api_tries); retrying in ${api_retry}s" >&2
+		n=$(( n + 1 ))
+		sleep "$api_retry"
+	done
+}
+
+# position: register, and set pos to this PR's position (0 = head); not run in a subshell, so in_queue reaches leave.
+position() {
+	local q
+	q="$(register)" || die "portitor pr register --pr $pr failed after $api_tries attempt(s)"
+	in_queue=1
+	pos="$(jq -r '.position' <<<"$q" 2>/dev/null)"
+	[[ "$pos" =~ ^[0-9]+$ ]] || die "portitor pr register --pr $pr answered without a position: $q"
+}
+
+# leave: drop this PR from the queue, read back as position -1; a failure only warns, the entry lapses with its lease.
+leave() {
+	[ "${in_queue:-0}" -eq 1 ] || return 0
+	in_queue=0
+	local out
+	if out="$(register --leave)" && [ "$(jq -r '.position' <<<"$out" 2>/dev/null)" = "-1" ]; then
+		_emit queue pr="$pr" result=left
+		echo "wait-checks: PR #$pr left the landing queue" >&2
+	else
+		_emit queue pr="$pr" result=leave_failed
+		echo "wait-checks: WARNING PR #$pr could not leave the landing queue; its entry lapses with the lease" >&2
+	fi
+}
 
 # `portitor pr checks` is one network hop through the gate to the GitHub API, and
 # a single blip used to end the step outright: a run died here on one
@@ -122,6 +168,7 @@ started_epoch() {
 # hopeless is the agent's call, made with the logs in front of it.
 hand_to_agent() {
 	local why="$1"; shift
+	leave
 	{
 		echo "PR=$pr"
 		echo "BLOCKED_BY=$why"
@@ -145,11 +192,61 @@ hand_to_agent() {
 	exit 0
 }
 
-start="$(date +%s)"
 last_json=""
+mss=""
+
+# --- 1. the head of the landing queue ---------------------------------------
+qstart="$(date +%s)"
+while :; do
+	position
+	[ "$pos" -ne 0 ] || break
+	[ $(( $(date +%s) - qstart )) -lt "$queue_ceiling" ] \
+		|| die "PR #$pr was not at the head of the landing queue within ${queue_ceiling}s (position $pos)"
+	_emit queue_wait pr="$pr" position="$pos" elapsed="$(( $(date +%s) - qstart ))"
+	echo "wait-checks: PR #$pr is at position $pos of the landing queue; waiting" >&2
+	sleep "$poll"
+done
+_emit queue pr="$pr" result=head waited="$(( $(date +%s) - qstart ))"
+
+# --- 2. the base merged into the branch, so CI runs on what lands ------------
+prjson="$(portitor pr fetch --pr "$pr" </dev/null)" || die "portitor pr fetch --pr $pr failed"
+branch="$(jq -r '.headRefName // empty' <<<"$prjson")"
+base="$(jq -r '.baseRefName // empty' <<<"$prjson")"
+[ -n "$branch" ] && [ -n "$base" ] || die "PR #$pr: the fetch result names no head or base branch"
+git fetch -q origin "$branch" "$base" || die "git fetch origin $branch $base failed"
+git checkout -q -B "$branch" "origin/$branch" || die "git checkout $branch failed"
+if git merge-base --is-ancestor "origin/$base" HEAD; then
+	_emit base_merge pr="$pr" result=up_to_date
+	echo "wait-checks: $branch already contains origin/$base"
+else
+	printf '%s merge=tracker\n' .beads/issues.jsonl >> "$(git rev-parse --git-path info/attributes)"
+	git config merge.tracker.driver 'tracker-merge %O %A %B'
+	if ! merge_out="$(git merge --no-edit --gpg-sign "origin/$base" 2>&1)"; then
+		printf '%s\n' "$merge_out" >&2
+		conflicted="$(git diff --name-only --diff-filter=U | paste -sd' ')"
+		git merge --abort 2>/dev/null || true
+		_emit base_merge pr="$pr" result=conflicted paths="$conflicted"
+		hand_to_agent dirty "Merging $base into $branch conflicts on: ${conflicted:-(no unmerged path reported)}." \
+			"Resolving it means writing code no reviewer has seen, so it belongs to a fixer, not to this step."
+	fi
+	if ! push_out="$(git push -q origin "HEAD:refs/heads/$branch" 2>&1)"; then
+		_emit base_merge pr="$pr" result=push_refused
+		hand_to_agent dirty "The gate refused the merge of $base into $branch:" "" "$push_out" "" \
+			"A fixer merges the base in under its own identity."
+	fi
+	remote="$(git ls-remote origin "refs/heads/$branch" | cut -f1)"
+	[ "$remote" = "$(git rev-parse HEAD)" ] || die "pushed the merge of $base, but the gate holds ${remote:-nothing} for $branch"
+	_emit base_merge pr="$pr" result=pushed head="$remote"
+	echo "wait-checks: merged origin/$base into $branch and pushed $remote"
+fi
+
+# --- 3. CI on the merged head, the lease refreshed on every poll -------------
+start="$(date +%s)"
 settle_start=""   # when the PR first went all-green under a non-CLEAN merge state
 
 while :; do
+	position
+	[ "$pos" -eq 0 ] || die "PR #$pr lost the head of the landing queue (position $pos): its lease lapsed"
 	last_json="$(pr_checks)" || die "portitor pr checks --pr $pr failed after $api_tries attempt(s)"
 
 	mss="$(jq -r '.mergeStateStatus // "UNKNOWN"' <<<"$last_json")"

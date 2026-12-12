@@ -32,13 +32,13 @@ templates:
     skills: [implement, go-expert]
     skills_link: .claude/skills
     hooks:
-      context: gather-context      # bead + spec -> CONTEXT.md (read-only, default branch)
+      context: gather-context      # task + spec -> CONTEXT.md (read-only, default branch), or halt.json on a blocking drift report
       prelude: claim-bead          # branch off origin/main + signed in_progress claim
       postlude: finish-implement   # commit -> push -> PR# -> bead link -> describe -> output.json (deterministic)
       on_failure: release-bead     # host-side: undo the claim if the step fails
     inputs:
       repo: {type: string, required: true}
-      bead: {type: string, required: true}
+      task: {type: string, required: true}
     output:
       branch: {type: string, required: true}
       pr:     {type: int,    required: true}
@@ -79,6 +79,26 @@ templates:
       halt_reason: {type: string}   # settle sentinel: e.g. blocking_drift (set by the context hook's done-cycle)
       drift_files: {type: string}   # comma-joined drifts/ paths when halt_reason=blocking_drift
 
+  # epic-graph's first step: the epic's open tasks and their order, computed from bv's graph of the
+  # tracker before any task box starts. The prelude writes the output and skips the agent; a task
+  # blocked from outside the epic, or a blocked epic, fails the step and launches nothing.
+  triage:
+    image: spex-box
+    identity: implementer          # any role reading the gate's clone; implementer holds fetch in the policy
+    run:
+      env: {<<: *env, OTEL_RESOURCE_ATTRIBUTES: faber.role=triage}
+    skill: implement               # never invoked: the prelude always skips the agent
+    model: claude-sonnet-5-5
+    effort: low
+    agent_optional: true
+    hooks:
+      prelude: triage-graph        # bv --robot-graph -> output.json {"graph": {"items": [{id, deps}]}}
+    inputs:
+      repo: {type: string, required: true}
+      epic: {type: string, required: true}
+    output:
+      graph: {type: object, required: true}
+
   review:
     image: spex-box
     identity: reviewer             # the ONLY role permitted to close beads (portitor role rule)
@@ -98,6 +118,7 @@ templates:
     inputs:
       repo: {type: string, required: true}
       pr:   {type: int,    required: true}
+      task: {type: string}         # faber.task on the box's telemetry; epic-graph binds it, the pull-loop epic does not
     output:
       verdict: {type: string, enum: [approved, changes], required: true}
 
@@ -126,6 +147,7 @@ templates:
       # blocker. The merge template already declares it as an output, so the
       # value travels as typed data instead of being re-read out of a comment.
       blocked_by: {type: string}
+      task: {type: string}         # faber.task on the box's telemetry
     output:
       status: {type: string, required: true}
 
@@ -144,7 +166,8 @@ templates:
       env: {<<: *env, OTEL_RESOURCE_ATTRIBUTES: faber.role=merge,
             CHECKS_CEILING_SECONDS: "720", CHECKS_POLL_SECONDS: "10",
             CHECKS_APPEAR_SECONDS: "60", CHECKS_SETTLE_SECONDS: "90",
-            CHECKS_API_TRIES: "3", CHECKS_API_RETRY_SECONDS: "5"}
+            CHECKS_API_TRIES: "3", CHECKS_API_RETRY_SECONDS: "5",
+            QUEUE_CEILING_SECONDS: "3600"}   # how long a PR waits for the head of portitor's landing queue; each landing ahead holds it for one CI run
     skill: merge
     invoke:   # inline over the built-in claude profile: session capture only
       session_dir: .claude/projects
@@ -163,6 +186,7 @@ templates:
     inputs:
       repo: {type: string, required: true}
       pr:   {type: int,    required: true}
+      task: {type: string}         # faber.task on the box's telemetry
     output:
       merged: {type: bool, required: true}
       blocked_by: {type: string}   # ci_red | stuck | behind | dirty | merge_state — set when merged=false

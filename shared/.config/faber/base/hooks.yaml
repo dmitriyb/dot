@@ -8,10 +8,11 @@
 # FABER_INPUT_<UPPER>; context/prelude write into $FABER_BUNDLE_DIR.
 
 hooks:
-  gather-context: {path: ./hooks/gather-context}       # context (implement): bead + spex map -> CONTEXT.md
+  gather-context: {path: ./hooks/gather-context}       # context (implement): task + spex map -> CONTEXT.md, or halt.json on a blocking drift report
   claim-bead:     {path: ./hooks/claim-bead}            # prelude (implement): branch + signed claim
   next-bead-context: {path: ./hooks/next-bead-context}  # context (implement-next): pick next ready epic bead in-box -> CONTEXT.md (or done-cycle)
   claim-next-bead:   {path: ./hooks/claim-next-bead}    # prelude (implement-next): claim the selected bead (no-op on a done-cycle)
+  triage-graph:   {path: ./hooks/triage-graph}          # prelude (triage): the epic's open tasks from bv -> output.json graph; agent skipped
   fetch-pr:       {path: ./hooks/fetch-pr}              # context (review/fix): PR state + threads -> CONTEXT.md, pr.json, threads.json
   prepare-fix:    {path: ./hooks/prepare-fix}           # prelude (fix): reopen a closed bead + merge the base in when behind (the agent gets judgement only)
   post-answers:   {path: ./hooks/post-answers}          # postlude (fix): answers.json -> portitor pr reply per thread (deterministic; exact failure attribution)

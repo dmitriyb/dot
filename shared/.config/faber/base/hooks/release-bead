@@ -44,7 +44,7 @@ _emit() {
 }
 
 err="$(cat || true)"    # {"reason":...,"detail":...,"handoff":...}
-bead="${FABER_INPUT_BEAD:-<unknown>}"
+bead="${FABER_INPUT_TASK:-<unknown>}"
 
 echo "release-bead: implement failed for $bead: $err" >&2
 

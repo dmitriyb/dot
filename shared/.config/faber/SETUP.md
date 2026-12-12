@@ -212,11 +212,19 @@ state in `./.faber`.
 
 ```fish
 cd ~/.config/faber/spexmachina
-faber run bead --param bead=<bead-id>   # pick one with `br ready` in a spexmachina checkout
-faber run epic --param epic=<epic-id>
+faber run task --param task=<task-id>        # pick one with `br ready` in a spexmachina checkout
+faber run epic-graph --param epic=<epic-id>
 ```
 
-An epic is a pull-loop of the bead chain: each cycle's box picks the next ready epic bead,
+`epic-graph` computes the epic's open tasks and their order with bv in a box (`triage`) before
+any task box starts, then runs the task chain once per task in that order. It refuses to start
+when a task of the epic, or the epic itself, is blocked by an open task outside it. A failed task
+stops only the tasks that depend on it; a blocking drift report on main halts every task that
+starts after it lands, and the run ends halted (exit 3; triage with /drift-workflow, then
+`faber resume <run-id>`, which re-runs `triage`).
+
+`faber run epic --param epic=<epic-id>` is the pull-loop epic-graph replaces, kept until
+epic-graph has run an epic. An epic is a pull-loop of the bead chain: each cycle's box picks the next ready epic bead,
 lands it, and the loop ends on the first cycle that finds nothing ready or finds a blocking
 drift report on main (`halt_reason: blocking_drift`; triage with /drift-workflow, then
 rerun). A failed cycle stops the epic after the beads already landed; run

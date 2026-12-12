@@ -8,11 +8,12 @@
 final: prev:
 
 let
-  brArch = if prev.stdenv.hostPlatform.isAarch64 then "arm64" else "x86_64";
-  brVersion = "0.2.16";
+  brArch = if prev.stdenv.hostPlatform.isAarch64 then "arm64" else "amd64";
+  # The boxes' version: the gate reads the tracker the boxes write. Hashes from the release's checksums.sha256.
+  brVersion = "0.7.6";
   brSha256 = {
-    "arm64"  = "0lfch2p45cky01fakcrx2kwg6wl1lf1kwiqpwq0grsl3slqdrdc4";
-    "x86_64" = "19mirqrbcl2zzm3sm65rijms9glkjygnqk9kqzknd4gc9k2gn7j6";
+    "arm64" = "22c27c037ceb9663d2d532c7974b81d2c0efbcdc48995dbff46589a1b31b2fab";
+    "amd64" = "56baae2df5e7cc6f6537e05fd5f560192a9d5ceb02659c61b10b9610b45eb3ef";
   };
 in
 {

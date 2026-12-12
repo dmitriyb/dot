@@ -1,23 +1,23 @@
 # workflows library — project-AGNOSTIC DAGs. They reference templates by NAME
 # only (the interface), never by path or inline, so the same shape could drive a
-# different project's templates. One landing gate, two scopes:
-#   bead: one given bead -> implement -> bounded review loop -> AUTO-merge.
-#   epic: a pull-loop of that same chain — each cycle picks the next ready
-#         epic bead in-box, lands it, and the loop ends when nothing is ready (or a blocking drift report halts it).
+# different project's templates. One landing gate, three scopes:
+#   task: one given task -> implement -> bounded review loop -> AUTO-merge.
+#   epic-graph: the epic's open tasks computed up front (triage), then one task chain per task, ordered by the tasks' deps.
+#   epic: the pull-loop it replaces — each cycle picks the next ready epic task in-box; kept until epic-graph has run an epic.
 
 workflows:
-  # ---- Gate B: single bead, auto-merge -------------------------------------
-  # Trial this on the small Batch-B bugs before the big remediation epic. The
-  # reviewer step is the only one that closes the bead (reviewer-signed jsonl,
-  # gated by portitor's role rule); the merger step lands the PR.
-  bead:
+  # ---- one task, auto-merge -------------------------------------------------
+  # The reviewer step is the only one that closes the task (reviewer-signed jsonl,
+  # gated by portitor's role rule); the merger step lands the PR. Every step gets
+  # the task id, which the image's claude puts on its telemetry as faber.task.
+  task:
     params:
       repo: {type: string, required: true, default: spexmachina}
-      bead: {type: string, required: true}
+      task: {type: string, required: true}
     steps:
       - id: implement
         use: implement
-        with: {repo: "${params.repo}", bead: "${params.bead}"}
+        with: {repo: "${params.repo}", task: "${params.task}"}
 
       - id: review-cycle
         loop:
@@ -26,11 +26,11 @@ workflows:
           steps:
             - id: review
               use: review
-              with: {repo: "${params.repo}", pr: "${steps.implement.pr}"}
+              with: {repo: "${params.repo}", pr: "${steps.implement.pr}", task: "${params.task}"}
             - id: fix
               use: fix
               when: steps.review.verdict == "changes"
-              with: {repo: "${params.repo}", pr: "${steps.implement.pr}"}
+              with: {repo: "${params.repo}", pr: "${steps.implement.pr}", task: "${params.task}"}
 
       # Same bounded landing loop as the epic — the merge template now settles
       # OK with {merged:false} on a red build or a conflict, so a bare merge
@@ -43,14 +43,14 @@ workflows:
             - id: merge
               use: merge
               when: steps.review.verdict == "approved"    # post-loop ref = final iteration
-              with: {repo: "${params.repo}", pr: "${steps.implement.pr}"}
+              with: {repo: "${params.repo}", pr: "${steps.implement.pr}", task: "${params.task}"}
             - id: ci_fix
               use: fix
               when: steps.merge.merged == false
               # blocked_by travels as typed data: prepare-fix merges the base in
               # on `behind`/`dirty` (the merger identity cannot commit), and a
               # clean `behind` needs no agent at all.
-              with: {repo: "${params.repo}", pr: "${steps.implement.pr}", blocked_by: "${steps.merge.blocked_by}"}
+              with: {repo: "${params.repo}", pr: "${steps.implement.pr}", blocked_by: "${steps.merge.blocked_by}", task: "${params.task}"}
             # The land fix is reviewed until approved before merge is tried again: a `changes`
             # verdict that went straight to the next merge was refused there as merge_state.
             # depends_on keeps the reviewer off the unfixed tree and off the token the fixer is using.
@@ -63,11 +63,11 @@ workflows:
                 steps:
                   - id: ci_review
                     use: review
-                    with: {repo: "${params.repo}", pr: "${steps.implement.pr}"}
+                    with: {repo: "${params.repo}", pr: "${steps.implement.pr}", task: "${params.task}"}
                   - id: ci_refix
                     use: fix
                     when: steps.ci_review.verdict == "changes"
-                    with: {repo: "${params.repo}", pr: "${steps.implement.pr}"}
+                    with: {repo: "${params.repo}", pr: "${steps.implement.pr}", task: "${params.task}"}
 
   # ---- epic: pull-loop — one full bead chain per cycle, until dry ----------
   # No up-front child enumeration: each cycle's implement-next box clones
@@ -139,7 +139,7 @@ workflows:
                     use: fix
                     when: steps.merge.merged == false
                     with: {repo: "${params.repo}", pr: "${steps.implement.pr}", blocked_by: "${steps.merge.blocked_by}"}
-                  # Same review-until-approved round as the bead workflow's land loop above,
+                  # Same review-until-approved round as the task workflow's land loop above,
                   # for the same reasons.
                   - id: ci_review_cycle
                     when: steps.merge.merged == false
@@ -155,3 +155,24 @@ workflows:
                           use: fix
                           when: steps.ci_review.verdict == "changes"
                           with: {repo: "${params.repo}", pr: "${steps.implement.pr}"}
+
+  # ---- epic-graph: the epic's task graph up front, one task chain per task ----
+  # triage computes the epic's open tasks and their deps from bv in a box, before any task box
+  # starts; the generate instantiates the task workflow once per task, ordered by those deps.
+  # A failed task stops only the tasks that depend on it; a blocking drift report halts each
+  # task that starts after it lands. Resume re-runs triage, so a task closed since is not run again.
+  # max_parallel stays 1 until portitor's landing queue is in dot's policy.
+  epic-graph:
+    params:
+      repo: {type: string, required: true, default: spexmachina}
+      epic: {type: string, required: true}
+    steps:
+      - id: triage
+        use: triage
+        with: {repo: "${params.repo}", epic: "${params.epic}"}
+      - id: tasks
+        generate:
+          source: "${steps.triage.graph}"
+          workflow: task
+          with: {repo: "${params.repo}", task: "${item.id}"}
+          max_parallel: 1

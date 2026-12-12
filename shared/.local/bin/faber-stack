@@ -110,6 +110,7 @@ GATE_CFG="$CONFIG_DIR/gate"
 EGRESS_FILTER="$CONFIG_DIR/egress-filter"
 DEPLOY_CFG="$CONFIG_DIR/deploy.json"
 CONTAINER_SIGNERS="/etc/portitor/allowed_signers"
+CONTAINER_MERGE_SIGNERS="/etc/portitor/merge_signers"
 
 DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
 EGRESS_DIR="$DATA_HOME/egress"
@@ -307,6 +308,10 @@ say "faber validate ($ORCH)"
 jq -e 'type == "object"' "$POLICY" >/dev/null 2>&1 || die "$POLICY is not a JSON object" 2
 computed="$(jq -r '[keys[] | select(IN("upstream_slug", "allowed_signers", "roles", "allowed_committer_emails"))] | join(", ")' "$POLICY")"
 [[ -z "$computed" ]] || die "$POLICY sets $computed; faber-stack computes those from stack.json and the role registry" 2
+[[ -z "$(jq -r '.landing_queue.merge_signers // empty' "$POLICY")" ]] \
+	|| die "$POLICY sets landing_queue.merge_signers; faber-stack computes it from the role registry" 2
+# With mechanical_merge an identity-only role's key goes to merge_signers (portitor add-role --pub); without it, nowhere.
+MECHANICAL_MERGE="$(jq -r '.landing_queue.mechanical_merge // false' "$POLICY")"
 CHECKS_SRC="$PROJECT/portitor/checks"
 while IFS= read -r ref; do
 	[[ -n "$ref" ]] || continue
@@ -359,21 +364,27 @@ STAGE="$(mktemp -d "$CONFIG_DIR/.gate.new.XXXXXX")"
 trap 'rm -rf "$STAGE"' EXIT
 mkdir -p "$STAGE/repos.d"
 CFG="$STAGE/repos.d/$REPO.json"
-jq --arg us "$SLUG" --arg as "$STAGE/allowed_signers" \
+jq --arg us "$SLUG" --arg as "$STAGE/allowed_signers" --arg ms "$STAGE/merge_signers" --argjson mm "$MECHANICAL_MERGE" \
 	--argjson emails "$(jq -c '.commit_emails // []' "$MANIFEST")" \
 	'. + {upstream_slug: $us, allowed_signers: $as, roles: {}}
-	 + (if ($emails | length) > 0 then {allowed_committer_emails: $emails} else {} end)' "$POLICY" >"$CFG" \
+	 + (if ($emails | length) > 0 then {allowed_committer_emails: $emails} else {} end)
+	 | if $mm then .landing_queue.merge_signers = $ms else . end' "$POLICY" >"$CFG" \
 	|| die "failed to write $CFG"
 [[ -d "$CHECKS_SRC" ]] && cp -R "$CHECKS_SRC" "$STAGE/checks"
 : >"$STAGE/allowed_signers"
+[[ "$MECHANICAL_MERGE" != true ]] || : >"$STAGE/merge_signers"
 for r in "${ROLES[@]}"; do
 	args=(add-role --repo "$REPO" --role "$r" --fingerprint "${ROLE_FP[$r]}")
-	jq -e --arg r "$r" '(.identity_only_roles // []) | index($r)' "$POLICY" >/dev/null || args+=(--pub "${ROLE_PUB[$r]}")
+	if ! jq -e --arg r "$r" '(.identity_only_roles // []) | index($r)' "$POLICY" >/dev/null || [[ "$MECHANICAL_MERGE" == true ]]; then
+		args+=(--pub "${ROLE_PUB[$r]}")
+	fi
 	PORTITOR_REPOS_DIR="$STAGE/repos.d" "$PORTITOR_BIN" "${args[@]}" >&2 || die "portitor add-role failed for role '$r'"
 done
 "$PORTITOR_BIN" validate-config --config "$CFG" >&2 || die "the gate config built from $POLICY is invalid"
 t="$(mktemp "$STAGE/repos.d/.$REPO.json.XXXXXX")"
-jq --arg as "$CONTAINER_SIGNERS" '.allowed_signers = $as' "$CFG" >"$t" && mv "$t" "$CFG" || die "failed to update $CFG"
+jq --arg as "$CONTAINER_SIGNERS" --arg ms "$CONTAINER_MERGE_SIGNERS" \
+	'.allowed_signers = $as | if .landing_queue.merge_signers then .landing_queue.merge_signers = $ms else . end' "$CFG" >"$t" \
+	&& mv "$t" "$CFG" || die "failed to update $CFG"
 chmod 0755 "$STAGE"
 OLD="$CONFIG_DIR/.gate.old.$$"
 if [[ -e "$GATE_CFG" ]]; then mv "$GATE_CFG" "$OLD"; fi

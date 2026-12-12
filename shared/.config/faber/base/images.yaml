@@ -10,7 +10,8 @@
 images:
   spex-box:
     # git/openssh/go/gopls/coreutils/bash/jq resolve natively in the pin;
-    # spex/br/claude-code/portitor-client come from the overlay. bash: Claude's
+    # spex/br/bv/claude-code/portitor-client/tracker-merge come from the overlay. bv: triage-graph's
+    # task graph; tracker-merge: the merge step's git merge driver for .beads/issues.jsonl. bash: Claude's
     # Bash tool needs a shell. jq: the hooks parse br/spex JSON with it.
     # portitor-client: the `portitor` wrapper — the box's only GitHub channel
     # (`portitor pr …`, SSH-forwarded to the gate) — baked in so ONE build ships
@@ -23,7 +24,7 @@ images:
     # proxy fetches (claude bundles its own roots; Go does not).
     # box-etc: bakes /etc/passwd+group into the image (ssh's getpwuid after the
     # uid drop) — replaces the old per-host bind mounts, no host paths involved.
-    packages: [git, openssh, go, gopls, coreutils, gnused, gnugrep, gawk, diffutils, findutils, bash, jq, cacert, spex, br, claude-code, portitor-client, box-etc]
+    packages: [git, openssh, go, gopls, coreutils, gnused, gnugrep, gawk, diffutils, findutils, bash, jq, cacert, spex, br, bv, claude-code, portitor-client, tracker-merge, box-etc]
     overlay: ./overlay.nix
     # nixos-25.11 (Go 1.25.10) — the spexmachina checkout the box compiles requires
     # go >= 1.25.0 (spex itself is a prebuilt release now), newer than

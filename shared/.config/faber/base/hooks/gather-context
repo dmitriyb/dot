@@ -1,9 +1,10 @@
 #!/bin/bash
 # context hook (implement) — runs IN the box, cwd = the repo clone, on the
 # freshly-cloned default branch, BEFORE the prelude. Read-only: it turns the
-# bead input into the agent's prompt body. Contract: write a non-empty
+# task input into the agent's prompt body. Contract: write a non-empty
 # CONTEXT.md into $FABER_BUNDLE_DIR and exit 0, or the step aborts before the
-# agent starts.
+# agent starts; or write halt.json into $FABER_RESULT_DIR and exit 0, which
+# settles the step halted before the prelude.
 #
 # CONTEXT.md carries FACTS ONLY — what is true of this bead and no other. How to
 # implement one lives in the `implement` skill, in one copy. A hook that also
@@ -51,8 +52,20 @@ _emit() {
 }
 
 die() { echo "gather-context: $*" >&2; exit 1; }
-bead="${FABER_INPUT_BEAD:?FABER_INPUT_BEAD is required}"
+bead="${FABER_INPUT_TASK:?FABER_INPUT_TASK is required}"
 bundle="${FABER_BUNDLE_DIR:?FABER_BUNDLE_DIR is required}"
+
+# A blocking drift report on main means the spec is disputed: no task builds on it until the drift workflow rules.
+# Each task's box checks at its start, so every task after the report halts and the run ends halted.
+blocking="$(grep -l '"blocking"[[:space:]]*:[[:space:]]*true' drifts/drift-*.json 2>/dev/null || true)"
+if [ -n "$blocking" ]; then
+  files_csv="$(paste -sd, <<<"$blocking")"
+  result="${FABER_RESULT_DIR:?FABER_RESULT_DIR is required}"
+  jq -cn --arg files "$files_csv" '{reason:"blocking_drift", detail:$files}' > "$result/halt.json"
+  _emit halt reason=blocking_drift "files=$files_csv"
+  echo "gather-context: blocking drift ($files_csv); task $bead halts" >&2
+  exit 0
+fi
 
 # The db (.beads/beads.db) is gitignored and rebuilt from the committed jsonl;
 # a fresh clone has none, so import before querying. Best-effort: a repo without
@@ -71,33 +84,52 @@ title="$(jq -r '.[0].title' <<<"$json")"
 # key: since event-keyed linkage it reads `spex:<git_head>:<op_id>`, the create
 # op's idempotency label, which `spex map context` rejects as not-found. This
 # hook used to pass it and only warn, producing an EMPTY spec context and a
-# cycle that implemented blind — the same defect next-bead-context already
-# fixed. Hence `die`: no spec context is not a degraded run, it is a broken one.
+# cycle that implemented blind. Hence `die`: no spec context is not a degraded run, it is a broken one.
 key="$bead"
 if ! mapjson="$(spex map context "$key" 2>&1)"; then
-  # A legacy cleanup bead (minted before the removal was paired with its task)
-  # answers only to the hash inside its own `spex:cleanup-<hash>` label. This
-  # path refuses cleanup beads either way, so the label is read here purely to
-  # explain the refusal — never as a lookup key for work this hook would do.
-  if jq -e '.[0].labels[]? | select(startswith("spex:cleanup"))' <<<"$json" >/dev/null; then
-    die "bead $bead is a cleanup bead; not an implement bead"
+  # /mint's riding-work task pairs with no spec node, so the resolver cannot know it; the title is the only marker /mint sets.
+  if [[ "$title" == *": work riding with the epic" ]] \
+     && br dep list "$bead" --json 2>/dev/null \
+        | jq -e 'any(.[]?; ((.type // "")) | test("parent"))' >/dev/null 2>&1; then
+    description="$(jq -r '.[0].description // ""' <<<"$json")"
+    [ -n "$description" ] || die "riding-work task $bead carries no description — nothing to implement"
+    {
+      echo "# Implement task $bead"
+      echo
+      echo "- title: $title"
+      echo
+      echo "## Work riding with the epic (no spec node)"
+      echo
+      echo "/mint created this task from the proposal's \`### Work riding with the epic\` section; no spec node declares it. The description below is your contract."
+      echo
+      printf '%s\n' "$description"
+    } > "$bundle/CONTEXT.md"
+    echo "gather-context: task $bead (work riding with the epic; no spec node)"
+    exit 0
   fi
-  die "spex map context $key failed for bead $bead — the box cannot implement without spec context: $mapjson"
+  die "spex map context $key failed for task $bead — the box cannot implement without spec context: $mapjson"
 fi
 
-# The resolver, not a label, says whether this bead's node still exists. A bead
-# whose node left the spec resolves to {"removed": true, ...} — a biography, no
-# spec leaves. That is the cleanup case, and it is authoritative in a way the
-# retired `spex:cleanup` label is not: the plan-era ChangesetBuilder no longer
-# emits that label, so a check keyed on it silently stops guarding. This path
-# implements a live node; cleanup cycles belong to implement-next.
-if [ "$(jq -r '.removed // false' <<<"$mapjson")" = "true" ]; then
-  die "bead $bead names a REMOVED spec node (cleanup bead); not an implement bead"
+# The resolver, not a label, says whether this task's node still exists: a node
+# that left the spec resolves to {"removed": true, ...}, a biography with no spec
+# leaves. That is the cleanup case; the retired `spex:cleanup` label is not
+# emitted by the plan-era ChangesetBuilder, so a check keyed on it guards nothing.
+removed="$(jq -r '.removed // false' <<<"$mapjson")"
+specs=""
+leaf_path=""
+if [ "$removed" = "true" ]; then
+  # `spex map context` does not emit the retired leaf's path; the removal event in the journal carries it.
+  JOURNAL=".spex/history.jsonl"
+  [ -f "$JOURNAL" ] || JOURNAL="spec/.history.jsonl"
+  if [ -f "$JOURNAL" ]; then
+    leaf_path="$(jq -r --arg e "$(jq -r '.eid' <<<"$mapjson")" \
+      'select(.eid==$e and .event=="removed") | .path // ""' "$JOURNAL" | head -n1)"
+  fi
+else
+  specs="$(jq -r '[.arch_file] + (.test_files//[]) + (.flow_files//[]) + [.module_file]
+                  | .[] | select(. != null and . != "")' <<<"$mapjson")"
+  [ -n "$specs" ] || die "task $bead resolved to a live node with no spec leaves — key $key"
 fi
-
-specs="$(jq -r '[.arch_file] + (.test_files//[]) + (.flow_files//[]) + [.module_file]
-                | .[] | select(. != null and . != "")' <<<"$mapjson")"
-[ -n "$specs" ] || die "bead $bead resolved to a live node with no spec leaves — key $key"
 
 # The key that actually resolved, for claim-bead to publish as RECORD_ID. One
 # hook owns resolution: the label is not a key and must never reach an agent as
@@ -105,11 +137,35 @@ specs="$(jq -r '[.arch_file] + (.test_files//[]) + (.flow_files//[]) + [.module_
 printf '%s\n' "$key" > "$bundle/context-key"
 
 {
-  echo "# Implement bead $bead"
+  echo "# Implement task $bead"
   echo
   echo "- title: $title"
-  echo "- spec leaves (your contract):"
-  printf '%s\n' "$specs" | sed '/^$/d;s/^/  - /'
+  if [ "$removed" = "true" ]; then
+    echo
+    echo "## This task's spec node was REMOVED (cleanup cycle)"
+    echo
+    jq -r '"- node: \(.name) (\(.node_type)) in module \(.module)\n- removed by proposal: \(.proposal)\n- removal event: \(.eid)\n- before_head: \(.before_head)\n- after_head: \(.after_head)"' <<<"$mapjson"
+    # before_head is null when no change event precedes the removal; `git show null:<path>` would hand the agent a command that cannot run.
+    bh="$(jq -r '.before_head // empty' <<<"$mapjson")"
+    if [ -n "$leaf_path" ]; then
+      echo "- retired spec leaf: $leaf_path"
+      if [ -n "$bh" ]; then
+        echo
+        echo "The contract the deleted code was written against:"
+        echo
+        echo "    git show $bh:$leaf_path"
+      else
+        echo "- prior revision: none recorded (no before_head) — the retired leaf cannot be retrieved"
+      fi
+    fi
+  else
+    echo "- spec leaves (your contract):"
+    printf '%s\n' "$specs" | sed '/^$/d;s/^/  - /'
+  fi
 } > "$bundle/CONTEXT.md"
 
-echo "gather-context: bead $bead (key $key); $(printf '%s\n' "$specs" | sed '/^$/d' | wc -l | tr -d ' ') spec leaves"
+if [ "$removed" = "true" ]; then
+  echo "gather-context: task $bead (cleanup; $(jq -r '"removed \(.name) from module \(.module)"' <<<"$mapjson"))"
+else
+  echo "gather-context: task $bead (key $key); $(printf '%s\n' "$specs" | sed '/^$/d' | wc -l | tr -d ' ') spec leaves"
+fi

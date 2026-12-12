@@ -9,10 +9,10 @@ plus five reusable named libraries (`images`, `skills`, `hooks`, `templates`,
 
 ```
 orchestrator.yaml   project assembly: substrate (network/remote/credentials/identities) + include
-templates.yaml      implement / review / fix / merge  (named refs into the libraries)
+templates.yaml      implement / implement-next / triage / review / fix / merge  (named refs into the libraries)
                     — project-owned because each entry carries PORTITOR_HOST, this
                     instance's gate container
-workflows.yaml      bead (auto-merge chain) / epic (the same chain per child, sequential)
+workflows.yaml      task (auto-merge chain) / epic-graph (the epic's task graph up front, one chain per task) / epic (the pull-loop it replaces)
                     — project-owned because its `repo` param default names this repo
 portitor/           the declarative gate policy, its predicate scripts, and the gate's
                     extra tools (gate-image.json → gate-overlay.nix; see below)
@@ -90,8 +90,8 @@ PR that still carries code is refused here and costs the cycle.
 ```bash
 faber-stack up spexmachina          # images, gate config, egress, gate (../SETUP.md)
 cd <this dir>
-faber run bead --param bead=<id>
-faber run epic --param epic=<epic-id>
+faber run task --param task=<id>
+faber run epic-graph --param epic=<epic-id>
 ```
 
 ## Status
@@ -99,8 +99,9 @@ faber run epic --param epic=<epic-id>
 - **Complete**: image (real hashes, incl. the in-box `pr`/`portitor` client), hooks, skills,
   templates, workflows, the assembly. `faber-stack up` (see `../SETUP.md`) builds the images and stands up the
   egress and the gate (roles, mirror, host-key pin).
-- `bead` is the primary, proven shape — trial it on the Batch-B bugs first.
-  `epic` is a pull-loop of that same chain (implement → review loop → auto-merge):
+- `task` is the one-task chain. `epic-graph` runs it once per open task of an epic, ordered by
+  the tasks' deps as `triage` computes them with bv before any task box starts; see `../SETUP.md`, Run.
+  `epic` is the pull-loop it replaces, kept until epic-graph has run an epic: of that same chain (implement → review loop → auto-merge):
   each cycle's box selects the next ready epic bead from inside the clone
   (`next-bead-context`), lands it, and the loop settles on the first cycle that
   finds nothing ready — or that finds a blocking drift report in `drifts/` (the
