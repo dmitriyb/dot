@@ -69,33 +69,33 @@ spec_change() {
 	[ -f "$journal" ] && meta="$(jq -c -n --arg e "$eid" 'first(inputs | select(.eid == $e and .node)) // {}' "$journal")"
 	chg_md="$(jq -r --arg ev "$ev" --arg bh "${bh:-none}" --arg ah "$ah" \
 		'"- node: \(.name // "?") (\(.node_type // "?"), \(.node // "?")) in module \(.module // "?")\n- change: \($ev) by proposal \(.proposal // "?"), \($bh)..\($ah)"' <<<"$meta")"
-	chg_summary="$ev · $(jq -r '.proposal // "?"' <<<"$meta")"
+	chg_summary="$ev by $(jq -r '.proposal // "?"' <<<"$meta")"
 	for c in $bh $ah; do
 		git cat-file -e "$c^{commit}" 2>/dev/null || missing="$missing $c"
 	done
 	if [ -n "$missing" ]; then
 		chg_md+=$'\n'"- diff: unavailable; commit(s)$missing are not in this clone"
-		chg_summary+=" · diff unavailable"
+		chg_summary+=", diff unavailable"
 		return 0
 	fi
 	if [ -z "$bh" ] && [ "$ev" = added ]; then
 		chg_md+=$'\n'"- diff: none; the node is new, so the spec leaves are new in full"
-		chg_summary+=" · new"
+		chg_summary+=", new"
 		return 0
 	fi
 	if [ -z "$bh" ]; then
 		chg_md+=$'\n'"- diff: unavailable; the journal records no earlier version of this node"
-		chg_summary+=" · diff unavailable"
+		chg_summary+=", diff unavailable"
 		return 0
 	fi
 	if ! d="$(git diff --no-color "$bh" "$ah" -- "${files[@]}" 2>&1)"; then
 		chg_md+=$'\n'"- diff: git diff $bh $ah failed: $(head -n1 <<<"$d")"
-		chg_summary+=" · diff failed"
+		chg_summary+=", diff failed"
 		return 0
 	fi
 	stat="$(git diff --numstat "$bh" "$ah" -- "${files[@]}" \
-		| awk '{a += $1; r += $2; n++} END {printf "+%d −%d in %d file%s", a, r, n, (n == 1 ? "" : "s")}')"
-	chg_summary+=" · $stat"
+		| awk '{a += $1; r += $2; n++} END {printf "+%d -%d in %d file%s", a, r, n, (n == 1 ? "" : "s")}')"
+	chg_summary+=", $stat"
 	chg_md+=$'\n'"- changed: $stat"
 	moved="$(git diff --name-only "$ah" HEAD -- "${files[@]}" | paste -sd' ')"
 	[ -z "$moved" ] || chg_md+=$'\n'"- changed again after $ah, at HEAD: $moved"
@@ -258,12 +258,12 @@ if beadjson="$(br show "$bead" --json 2>/dev/null)" && [ "$(jq 'length' <<<"$bea
         ctx_note="the bead resolves to a live node with no spec leaves"
       fi
     else
-      chg_summary="removed · $(jq -r '.proposal // "?"' <<<"$mapjson")"
+      chg_summary="removed by $(jq -r '.proposal // "?"' <<<"$mapjson")"
     fi
   else
     ctx_note="spex map context $bead failed: $(head -n1 <<<"$mapjson")"
   fi
-  _emit subject "id=$bead" "title=$bead_title" "change=${chg_summary:-unknown}"
+  _emit subject "id=$bead" "title=$bead_title" "summary=${chg_summary:-unknown}"
 else
   bead=""
   ctx_note="the head branch does not name a known bead — judge against the PR body and diff"

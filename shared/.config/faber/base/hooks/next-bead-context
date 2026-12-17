@@ -73,33 +73,33 @@ spec_change() {
 	[ -f "$journal" ] && meta="$(jq -c -n --arg e "$eid" 'first(inputs | select(.eid == $e and .node)) // {}' "$journal")"
 	chg_md="$(jq -r --arg ev "$ev" --arg bh "${bh:-none}" --arg ah "$ah" \
 		'"- node: \(.name // "?") (\(.node_type // "?"), \(.node // "?")) in module \(.module // "?")\n- change: \($ev) by proposal \(.proposal // "?"), \($bh)..\($ah)"' <<<"$meta")"
-	chg_summary="$ev · $(jq -r '.proposal // "?"' <<<"$meta")"
+	chg_summary="$ev by $(jq -r '.proposal // "?"' <<<"$meta")"
 	for c in $bh $ah; do
 		git cat-file -e "$c^{commit}" 2>/dev/null || missing="$missing $c"
 	done
 	if [ -n "$missing" ]; then
 		chg_md+=$'\n'"- diff: unavailable; commit(s)$missing are not in this clone"
-		chg_summary+=" · diff unavailable"
+		chg_summary+=", diff unavailable"
 		return 0
 	fi
 	if [ -z "$bh" ] && [ "$ev" = added ]; then
 		chg_md+=$'\n'"- diff: none; the node is new, so the spec leaves are new in full"
-		chg_summary+=" · new"
+		chg_summary+=", new"
 		return 0
 	fi
 	if [ -z "$bh" ]; then
 		chg_md+=$'\n'"- diff: unavailable; the journal records no earlier version of this node"
-		chg_summary+=" · diff unavailable"
+		chg_summary+=", diff unavailable"
 		return 0
 	fi
 	if ! d="$(git diff --no-color "$bh" "$ah" -- "${files[@]}" 2>&1)"; then
 		chg_md+=$'\n'"- diff: git diff $bh $ah failed: $(head -n1 <<<"$d")"
-		chg_summary+=" · diff failed"
+		chg_summary+=", diff failed"
 		return 0
 	fi
 	stat="$(git diff --numstat "$bh" "$ah" -- "${files[@]}" \
-		| awk '{a += $1; r += $2; n++} END {printf "+%d −%d in %d file%s", a, r, n, (n == 1 ? "" : "s")}')"
-	chg_summary+=" · $stat"
+		| awk '{a += $1; r += $2; n++} END {printf "+%d -%d in %d file%s", a, r, n, (n == 1 ? "" : "s")}')"
+	chg_summary+=", $stat"
 	chg_md+=$'\n'"- changed: $stat"
 	moved="$(git diff --name-only "$ah" HEAD -- "${files[@]}" | paste -sd' ')"
 	[ -z "$moved" ] || chg_md+=$'\n'"- changed again after $ah, at HEAD: $moved"
@@ -209,7 +209,7 @@ if ! mapjson="$(spex map context "$key")"; then
       echo
       printf '%s\n' "$description"
     } > "$bundle/CONTEXT.md"
-    _emit subject "id=$bead" "title=$title" "change=riding work, no spec node"
+    _emit subject "id=$bead" "title=$title" "summary=riding work, no spec node"
     echo "next-bead-context: selected $bead (work riding with the epic; no spec node)"
     exit 0
   fi
@@ -224,7 +224,7 @@ removed="$(jq -r '.removed // false' <<<"$mapjson")"
 specs=""
 leaf_path=""
 if [ "$removed" = "true" ]; then
-  chg_summary="removed · $(jq -r '.proposal // "?"' <<<"$mapjson")"
+  chg_summary="removed by $(jq -r '.proposal // "?"' <<<"$mapjson")"
   # The retired leaf's path, read off the journal because `spex map context` does
   # not emit it — arch_context_resolver.md says the removed shape carries it ("the
   # leaf path comes off the event's `path` field") and the event does, but the
@@ -240,7 +240,7 @@ else
   [ -n "$specs" ] || die "bead $bead resolved to a live node with no spec leaves — key $key"
   spec_change "$mapjson" "$specs" "$JOURNAL"
 fi
-_emit subject "id=$bead" "title=$title" "change=$chg_summary"
+_emit subject "id=$bead" "title=$title" "summary=$chg_summary"
 
 # The key that actually resolved, for claim-next-bead to publish as RECORD_ID.
 # Derived here so one hook owns resolution: the label is not a key and must never
