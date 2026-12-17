@@ -37,7 +37,7 @@ CONTEXT.md names the bead, its spec leaves and the unresolved threads; `threads.
 
 ## How to fix
 
-Fix only what the feedback calls for. **Verify each fix against the bead's spec leaves, not only against the reviewer's wording**: the leaf is the arbiter. Never "fix" CI by weakening what checks it: deleting or loosening a test, or touching the spec gate's own tooling, is a defect, not a fix.
+Fix only what the feedback calls for. **Verify each fix against the bead's spec leaves, not only against the reviewer's wording**: the leaf is the arbiter. CONTEXT.md's *Spec change* section is the diff this bead was created to deliver: a fix stays inside this node's part of it, and other nodes' changes in the same files belong to their own tasks. Never "fix" CI by weakening what checks it: deleting or loosening a test, or touching the spec gate's own tooling, is a defect, not a fix.
 
 - **Data-flow bead** (CONTEXT.md gives a `flow_*` leaf as the contract and no `test_*` leaves): the feedback may reach into any participant, and that is in scope. Its `TODO(bead:<component-bead-id>)` markers are the handoff those beads consume: feedback about them concerns their accuracy, never their existence.
 - **Cleanup bead** (CONTEXT.md says the node was REMOVED): the work is deletion, so feedback resolves to more removal, not new code.
