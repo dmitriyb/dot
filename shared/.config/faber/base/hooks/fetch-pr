@@ -78,9 +78,14 @@ spec_change() {
 		chg_summary+=" · diff unavailable"
 		return 0
 	fi
-	if [ -z "$bh" ]; then
-		chg_md+=$'\n'"- diff: none; no earlier version is recorded, so the spec leaves are new in full"
+	if [ -z "$bh" ] && [ "$ev" = added ]; then
+		chg_md+=$'\n'"- diff: none; the node is new, so the spec leaves are new in full"
 		chg_summary+=" · new"
+		return 0
+	fi
+	if [ -z "$bh" ]; then
+		chg_md+=$'\n'"- diff: unavailable; the journal records no earlier version of this node"
+		chg_summary+=" · diff unavailable"
 		return 0
 	fi
 	if ! d="$(git diff --no-color "$bh" "$ah" -- "${files[@]}" 2>&1)"; then
