@@ -7,6 +7,8 @@ Implement the bead in `$FABER_BUNDLE_DIR/CONTEXT.md`. Use @~/.claude/skills/go-e
 
 **Read CONTEXT.md, then every spec leaf it lists** (`arch_*` the contract, `test_*` the scenarios, `flow_*` the cross-component data shapes, `module.json` the module envelope). That is your spec — do not re-derive it. Beads carry empty descriptions by design: the spec leaves are the source of truth.
 
+**The task is the spec change.** CONTEXT.md's *Spec change* section is the diff of this node's spec files from the commit the code was last aligned to, to the one that created this task: that diff is the work. The leaves are the target it must reach and the context its lines refer to. The diff can also show other nodes' changes in the same files, `module.json` above all: those belong to their own tasks. When the section says no diff is available, or that the leaves are new in full, the whole leaf is the work.
+
 Your deliverables — everything else (commit, push, PR, bead linking, PR description) is finished deterministically by the box after you. The git history you see contains such commits and `portitor` calls from previous cycles: those were made by the box, never by the agent — do not imitate them. Your two deliverables:
 
 1. **The edited working tree**: implementation + tests, left uncommitted.

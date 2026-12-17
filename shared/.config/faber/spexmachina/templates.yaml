@@ -92,7 +92,7 @@ templates:
     effort: low
     agent_optional: true
     hooks:
-      prelude: triage-graph        # bv --robot-graph -> output.json {"graph": {"items": [{id, deps}]}}
+      prelude: triage-graph        # bv --robot-graph -> output.json {"graph": {"items": [{id, title, deps}]}}
     inputs:
       repo: {type: string, required: true}
       epic: {type: string, required: true}

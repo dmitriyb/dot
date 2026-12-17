@@ -48,7 +48,7 @@ If you find yourself writing the same objection a second time against code that 
 
 ## What must hold to approve
 
-1. **Bead completion**, the one that matters most: re-read the bead line by line; every requirement has concrete code. Verbs are literal — "replaces" means the old thing is gone.
+1. **Bead completion**, the one that matters most: re-read the bead line by line; every requirement has concrete code. Verbs are literal — "replaces" means the old thing is gone. CONTEXT.md's *Spec change* section is the diff this bead was created to deliver: every changed statement of this node in it has code, and other nodes' changes in the same files are not this PR's scope.
 2. **Spec traceability**: the code maps to the bead's requirements, and nothing unrelated rides along.
 3. **Licence**: every behavioural decision in the diff is licensed by a statement in the spec. Code that settles a question the leaves leave open — or contradict each other on — is drift, not the implementer's call. Request a drift report instead of accepting the guess.
 4. **Spec hygiene** (blocker): the bead's leaves match what shipped. Stale prose — `test_*` carrying retired preconditions, output-shape mismatches, an `arch_*` describing a contract the code does not honour — is a blocker. `spex validate` passing is not sufficient; read each leaf against the diff.
