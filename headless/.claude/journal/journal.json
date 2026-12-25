@@ -2,6 +2,8 @@
   "transcripts": "/workspace/.claude-state/projects",
   "journals": "/workspace/.claude-state/journal",
   "runs": "/workspace/.claude-state/progress",
+  "misses": "/workspace/.claude-state/misses.jsonl",
+  "miss": {"asks": 3, "quote_chars": 12, "recall_chars": 4000},
   "check_seconds": 600,
   "skip_projects": ["-tmp-*", "*-supervisor-probe-*"],
   "idle_minutes": 30,

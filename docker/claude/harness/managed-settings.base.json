@@ -31,6 +31,15 @@
             "timeout": 10
           }
         ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/home/dev/.local/bin/miss hook",
+            "timeout": 10
+          }
+        ]
       }
     ],
     "Stop": [
@@ -39,6 +48,15 @@
           {
             "type": "command",
             "command": "/home/dev/.local/bin/journal hook",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/home/dev/.local/bin/miss hook",
             "timeout": 10
           }
         ]
@@ -83,6 +101,18 @@
           {
             "type": "command",
             "command": "/home/dev/.local/bin/journal hook",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "matcher": "compact|resume",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/home/dev/.local/bin/miss hook",
             "timeout": 10
           }
         ]

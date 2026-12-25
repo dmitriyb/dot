@@ -158,6 +158,30 @@ def progress_events(cfg):
     return out
 
 
+def miss_events(cfg):
+    """{session: events} of the `miss` command: each miss stands where the mistake was made, once that is known."""
+    out = {}
+    for m in misses(cfg).values():
+        session, at = m.get("where") or (m["session"], m["at"])
+        out.setdefault(session, []).append({"at": at, "kind": "miss", "text": f"MISS {m['id']} by {m['by']}, {m['state']}: {m['text'] or m.get('cause') or ''}"})
+    return out
+
+
+def misses(cfg):
+    """{id: miss} from the log of `miss`, the later event winning; one that turned out not to be the owner's is left out."""
+    out = {}
+    for e in stored(cfg["misses"]):
+        if e["event"] == "miss":
+            out[e["id"]] = {**e, "state": "open", "asked": 0}
+        elif e["event"] == "asked":
+            out[e["id"]]["asked"] += 1
+        elif e["event"] == "void":
+            out.pop(e["id"], None)
+        else:
+            out[e["id"]].update({k: v for k, v in e.items() if k not in ("id", "at", "event")}, **({} if e["event"] == "ref" else {"state": e["event"]}))
+    return out
+
+
 def story(evs, cfg):
     """(time, text) of what a reader looks for: owner, failed checks, waits and what was open during them, errors, refusals.
     A FAIL read from output is a guess, so it counts as open only until the owner's next word; a step of `progress` stays open until its check passes."""
@@ -189,6 +213,8 @@ def story(evs, cfg):
         elif k == "owner":
             failed = []
             out.append((e["at"], "owner" + (f" /{e['command']}" if e.get("command") else "") + (f" ({e['via']})" if e["via"] != "text" else "")))
+        elif k == "miss":
+            out.append((e["at"], e["text"]))
         elif k in ("interrupt", "compact"):
             out.append((e["at"], k))
         elif k == "api_error":
@@ -247,8 +273,8 @@ def main(argv):
         print(f"{len(paths) - len(bad)} of {len(paths)} journals match their transcripts")
         return int(bool(bad))
     else:
-        runs = progress_events(cfg)
-        rows = [(t, os.path.basename(p)[:8], s) for p in paths for t, s in story(stored(journal_path(p, cfg)) + runs.get(os.path.basename(p)[:-6], []), cfg) if span["--from"] <= t < span["--to"]]
+        runs, missed = progress_events(cfg), miss_events(cfg)
+        rows = [(t, os.path.basename(p)[:8], s) for p in paths for t, s in story(stored(journal_path(p, cfg)) + runs.get(os.path.basename(p)[:-6], []) + missed.get(os.path.basename(p)[:-6], []), cfg) if span["--from"] <= t < span["--to"]]
         for t, sid, s in sorted(rows):
             print(t[:16].replace("T", " "), sid, s)
 

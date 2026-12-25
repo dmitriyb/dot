@@ -93,7 +93,7 @@ KEYS = {"owner": ("via", "command"), "verdict": ("step", "result"), "turn_end": 
 def world(name):
     root = os.path.join(tmp, name)
     os.makedirs(os.path.join(root, "projects", "-p"))
-    cfg = {**json.load(open(CONF)), "transcripts": root + "/projects", "journals": root + "/journal", "runs": root + "/runs"}
+    cfg = {**json.load(open(CONF)), "transcripts": root + "/projects", "journals": root + "/journal", "runs": root + "/runs", "misses": root + "/misses.jsonl"}
     json.dump(cfg, open(root + "/journal.json", "w"))
     return root, os.path.join(root, "projects", "-p", SID + ".jsonl"), os.path.join(root, "journal", "-p", SID + ".jsonl")
 

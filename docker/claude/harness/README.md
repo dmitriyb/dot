@@ -12,7 +12,9 @@ Enforcement scaffolding baked into the Docker Claude images. Part of the larger 
   `--no-verify`, `core.hooksPath` overrides). Inherited by the personal image.
 
   Its `journal hook` entries keep the progress journal of each session
-  (`headless/.local/bin/journal`); they only record, and decide nothing.
+  (`headless/.local/bin/journal`) and only record. Its `miss hook` entries record a mistake
+  the owner marks with `miss:` in a message, a choice dialog or a refusal (`headless/.local/bin/miss`), and hold the turn
+  open until the agent has recorded where and why it was made, three times at most.
 
 - **`managed-settings.work.json`** — **overlay** copied over the base file in `Dockerfile.work`
   (managed settings are a single file, so this is a **superset**, not a merge). The **dcw
