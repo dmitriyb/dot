@@ -11,6 +11,9 @@ Enforcement scaffolding baked into the Docker Claude images. Part of the larger 
   Baseline = **honest-path anti-bypass** deny rules (block the obvious `--no-gpg-sign`,
   `--no-verify`, `core.hooksPath` overrides). Inherited by the personal image.
 
+  Its `journal hook` entries keep the progress journal of each session
+  (`headless/.local/bin/journal`); they only record, and decide nothing.
+
 - **`managed-settings.work.json`** — **overlay** copied over the base file in `Dockerfile.work`
   (managed settings are a single file, so this is a **superset**, not a merge). The **dcw
   lockdown**: the agent may edit/read/build/test but **must not commit or push** — you do those

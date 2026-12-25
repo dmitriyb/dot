@@ -1,0 +1,257 @@
+#!/usr/bin/env python3
+"""Progress journal of Claude Code sessions: events derived from the transcripts, with pointers into them and none of their text.
+
+journal build [<session>...]        bring the journals up to date (all sessions by default)
+journal verify [<session>...]       rebuild from the transcripts and compare; exit 1 on any difference
+journal show [--from T] [--to T] [<session>...]   what went wrong or waited, over all sessions, in UTC
+journal hook                        build the session named by a hook's input; never fails the session
+A session is the start of its id. JOURNAL_CONFIG names another config file."""
+import datetime, fcntl, fnmatch, glob, json, os, re, sys
+
+CONFIG = os.environ.get("JOURNAL_CONFIG") or os.path.expanduser("~/.claude/journal/journal.json")
+USAGE = ("input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
+
+
+def text_of(content):
+    if isinstance(content, str):
+        return content
+    return "".join(b.get("text", "") for b in content or [] if isinstance(b, dict) and b.get("type") == "text")
+
+
+def lines(path, start):
+    """(position, entry) of every line from `start`; one still being written does not parse and is read by the next build."""
+    with open(path, "rb") as f:
+        f.seek(start)
+        pos = start
+        for raw in f:
+            try:
+                entry = json.loads(raw)
+            except ValueError:
+                entry = None
+            if isinstance(entry, dict):
+                yield pos, entry
+            pos += len(raw)
+
+
+def owner_event(text):
+    command = re.search(r"<command-name>/?([\w:-]+)", text)
+    return {"kind": "owner", "via": "text", "chars": len(text), **({"command": command[1]} if command else {})}
+
+
+def notifications(text):
+    """One message may carry several; one without a final status only reports progress."""
+    notes = [(re.search(r"<task-id>([^<]+)", n), re.search(r"<status>([^<]+)", n)) for n in text.split("<task-notification>")[1:]]
+    return [{"kind": "job_end", "job": i[1], "status": s[1]} for i, s in notes if i and s]
+
+
+def events(path, start, cfg):
+    """Events of the transcript from `start`, which is the beginning or a turn's end."""
+    tools, spent = {}, {}
+    for pos, d in lines(path, start):
+        if d.get("isSidechain") or d.get("isCompactSummary"):
+            continue
+        found, att, msg = [], d.get("attachment") or {}, d.get("message") or {}
+        origin = (d.get("origin") or att.get("origin") or {}).get("kind")
+        content = msg.get("content")
+        if d.get("type") == "attachment" and att.get("type") == "queued_command":
+            body = text_of(att.get("prompt"))
+            found += [{**owner_event(body), "via": "queue"}] if origin == "human" else [{"kind": "peer"}] if origin == "peer" else notifications(body)
+        elif d.get("type") == "system" and d.get("subtype") == "compact_boundary":
+            meta = d.get("compactMetadata") or {}
+            found.append({"kind": "compact", "trigger": meta.get("trigger"), "tokens": meta.get("preTokens")})
+        elif d.get("type") == "system" and d.get("subtype") == "turn_duration":
+            found.append({"kind": "turn_end", "ms": d.get("durationMs"), "tokens": sum(spent.values())})
+            spent = {}
+        elif d.get("type") == "user":
+            body = text_of(content)
+            if body.startswith("[Request interrupted"):
+                found.append({"kind": "interrupt"})
+            elif origin == "human":
+                found.append(owner_event(body))
+            elif origin == "peer":
+                found.append({"kind": "peer"})
+            elif origin == "task-notification":
+                found += notifications(body)
+            elif body.startswith("<bash-input>"):
+                found.append({"kind": "owner", "via": "shell", "chars": len(body)})
+            for b in content if isinstance(content, list) else []:
+                if b.get("type") == "tool_result":
+                    found += tool_events(b, tools.get(b.get("tool_use_id"), ""), cfg)
+        elif d.get("type") == "assistant":
+            if d.get("isApiErrorMessage"):
+                found.append({"kind": "api_error", "error": d.get("error")})
+            if msg.get("usage"):
+                spent[msg.get("id")] = max(spent.get(msg.get("id"), 0), sum(msg["usage"].get(k) or 0 for k in USAGE))
+            for b in content if isinstance(content, list) else []:
+                if b.get("type") == "tool_use":
+                    tools[b["id"]] = b["name"]
+        for e in found:
+            yield {"at": d.get("timestamp"), **e, "ref": d.get("uuid"), "pos": pos}
+
+
+def tool_events(block, tool, cfg):
+    body = text_of(block.get("content"))
+    if block.get("is_error"):
+        by = next((k for k, p in cfg["refusals"].items() if re.search(p, body)), None)
+        return [{"kind": "refused", "by": by, "tool": tool}] if by else []
+    if tool in ("AskUserQuestion", "ExitPlanMode"):
+        return [{"kind": "owner", "via": "dialog", "chars": len(body)}]
+    out = []
+    if tool == "Bash":
+        out += [{"kind": "verdict", "step": s, "result": r} for s, r in dict(re.findall(cfg["verdict"], body)).items()]
+    for kind, extra in (("job_start", {"tool": tool}), ("job_end", {"status": "stopped"})):
+        m = re.search(cfg["job_start" if kind == "job_start" else "job_stop"].get(tool) or r"(?!)", body)
+        if m:
+            out.append({"kind": kind, "job": next(g for g in m.groups() if g), **extra})
+    return out
+
+
+def journal_path(transcript, cfg):
+    project, name = transcript.split(os.sep)[-2:]
+    return os.path.join(cfg["journals"], project, name)
+
+
+def stored(path):
+    if not os.path.exists(path):
+        return []
+    with open(path, encoding="utf-8") as f:
+        return [json.loads(l) for l in f if l.strip()]
+
+
+def build(transcript, cfg, wait=True):
+    """Append the events the journal lacks. The last turn's end is the resume point, because a turn's token sum starts there."""
+    out = journal_path(transcript, cfg)
+    os.makedirs(os.path.dirname(out), exist_ok=True)
+    with open(out, "a+", encoding="utf-8") as f:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
+        except BlockingIOError:
+            return 0
+        have = stored(out)
+        last = have[-1]["pos"] if have else -1
+        start = next((e["pos"] for e in reversed(have) if e["kind"] == "turn_end"), 0)
+        new = [e for e in events(transcript, start, cfg) if e["pos"] > last]
+        f.write("".join(json.dumps(e, ensure_ascii=False) + "\n" for e in new))
+    return len(new)
+
+
+def difference(transcript, cfg):
+    have, want = stored(journal_path(transcript, cfg)), list(events(transcript, 0, cfg))
+    for i, (h, w) in enumerate(zip(have, want), 1):
+        if h != w:
+            return f"line {i}: journal {json.dumps(h)[:160]}, transcript {json.dumps(w)[:160]}"
+    if len(have) != len(want):
+        return f"journal has {len(have)} events, transcript {len(want)}"
+    return ""
+
+
+def moment(s):
+    return datetime.datetime.fromisoformat(s.replace("Z", "+00:00"))
+
+
+def progress_events(cfg):
+    """{session: events} of the `progress` command's run logs."""
+    out = {}
+    for path in glob.glob(os.path.join(cfg["runs"], "*", "log.jsonl")):
+        for e in stored(path):
+            out.setdefault(e.get("session"), []).append({**e, "kind": "progress", "run": os.path.basename(os.path.dirname(path))})
+    return out
+
+
+def story(evs, cfg):
+    """(time, text) of what a reader looks for: owner, failed checks, waits and what was open during them, errors, refusals.
+    A FAIL read from output is a guess, so it counts as open only until the owner's next word; a step of `progress` stays open until its check passes."""
+    out, seen, failed, steps, jobs, before = [], {}, [], {}, set(), None
+    for e in sorted((e for e in evs if e.get("at")), key=lambda e: moment(e["at"])):
+        if before and (moment(e["at"]) - moment(before)).total_seconds() >= 60 * cfg["idle_minutes"]:
+            minutes = int((moment(e["at"]) - moment(before)).total_seconds() / 60)
+            state = f"{len(jobs)} background job(s) running" if jobs else "nothing running"
+            pending = [f"{s} {w}" for s, w in steps.items()]
+            out.append((before, f"SILENT {minutes // 60}h{minutes % 60:02d}m, {state}" + (f", steps: {', '.join(pending)}" if pending else "")
+                        + (f", last seen FAIL: {', '.join(failed[-3:])}" if failed else "")))
+        before, k = e["at"], e["kind"]
+        if k == "job_start":
+            jobs.add(e["job"])
+        elif k == "job_end":
+            jobs.discard(e["job"])
+        elif k == "verdict":
+            if seen.get(e["step"]) != e["result"] and (e["result"] == "FAIL" or e["step"] in seen):
+                out.append((e["at"], f"{e['result']} {e['step']}"))
+            seen[e["step"]] = e["result"]
+            failed = [s for s in failed if s != e["step"]] + [e["step"]] * (e["result"] == "FAIL")
+        elif k == "progress":
+            name = f"{e['run']}/{e['step']}" if e.get("step") else e["run"]
+            out.append((e["at"], f"step {name} {e['event']}" if e.get("step") else f"run {name} {e['event']}"))
+            if e["event"] == "done":
+                steps.pop(name, None)
+            elif e.get("step"):
+                steps[name] = e["event"]
+        elif k == "owner":
+            failed = []
+            out.append((e["at"], "owner" + (f" /{e['command']}" if e.get("command") else "") + (f" ({e['via']})" if e["via"] != "text" else "")))
+        elif k in ("interrupt", "compact"):
+            out.append((e["at"], k))
+        elif k == "api_error":
+            out.append((e["at"], f"API error {e['error']}"))
+        elif k == "refused":
+            out.append((e["at"], f"{e['tool']} refused by {e['by']}"))
+    return out
+
+
+def transcripts(cfg, names):
+    found = [p for p in glob.glob(os.path.join(cfg["transcripts"], "*", "*.jsonl"))
+             if not any(fnmatch.fnmatch(p.split(os.sep)[-2], s) for s in cfg["skip_projects"])]
+    missing = [n for n in names if not any(os.path.basename(p).startswith(n) for p in found)]
+    if missing:
+        sys.exit("journal: no transcript for " + ", ".join(missing))
+    return sorted(p for p in found if not names or any(os.path.basename(p).startswith(n) for n in names))
+
+
+def hook(cfg):
+    """A failure goes to a file that outlives the session, because nobody reads a hook's stderr."""
+    path = ""
+    try:
+        path = json.load(sys.stdin).get("transcript_path") or ""
+        project = os.path.basename(os.path.dirname(path))
+        if os.path.exists(path) and not any(fnmatch.fnmatch(project, s) for s in cfg["skip_projects"]):
+            build(path, cfg, wait=False)
+    except Exception as e:
+        os.makedirs(cfg["journals"], exist_ok=True)
+        with open(os.path.join(cfg["journals"], "errors.log"), "a", encoding="utf-8") as f:
+            f.write(f"{datetime.datetime.now(datetime.timezone.utc).isoformat()} {path} {type(e).__name__}: {e}\n")
+
+
+def main(argv):
+    with open(CONFIG, encoding="utf-8") as f:
+        cfg = json.load(f)
+    if not argv or argv[0] not in ("build", "verify", "show", "hook"):
+        sys.exit(__doc__)
+    if argv[0] == "hook":
+        return hook(cfg)
+    span, names, rest = {"--from": "", "--to": "9999"}, [], argv[1:]
+    while rest:
+        a = rest.pop(0)
+        if a in span and rest:
+            span[a] = rest.pop(0)
+        elif a.startswith("-"):
+            sys.exit(__doc__)
+        else:
+            names.append(a)
+    paths = transcripts(cfg, names)
+    if argv[0] == "build":
+        print(f"{sum(build(p, cfg) for p in paths)} new events in {len(paths)} sessions")
+    elif argv[0] == "verify":
+        bad = [(p, d) for p in paths for d in [difference(p, cfg)] if d]
+        for p, d in bad:
+            print(f"DIFFERS {os.path.basename(p)[:8]}: {d}")
+        print(f"{len(paths) - len(bad)} of {len(paths)} journals match their transcripts")
+        return int(bool(bad))
+    else:
+        runs = progress_events(cfg)
+        rows = [(t, os.path.basename(p)[:8], s) for p in paths for t, s in story(stored(journal_path(p, cfg)) + runs.get(os.path.basename(p)[:-6], []), cfg) if span["--from"] <= t < span["--to"]]
+        for t, sid, s in sorted(rows):
+            print(t[:16].replace("T", " "), sid, s)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

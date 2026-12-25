@@ -1,0 +1,24 @@
+{
+  "transcripts": "/workspace/.claude-state/projects",
+  "journals": "/workspace/.claude-state/journal",
+  "runs": "/workspace/.claude-state/progress",
+  "check_seconds": 600,
+  "skip_projects": ["-tmp-*", "*-supervisor-probe-*"],
+  "idle_minutes": 30,
+  "verdict": "(?m)^([\\w./-]{3,60}): (PASS|FAIL)\\b",
+  "refusals": {
+    "hook": "PreToolUse:\\S+ hook error",
+    "auto": "denied by the Claude Code auto mode",
+    "owner": "doesn't want to proceed|user rejected"
+  },
+  "job_start": {
+    "Agent": "agentId: (\\w+)",
+    "Workflow": "^Workflow launched in background\\. Task ID: (\\w+)",
+    "Bash": "(?m)^Command [^\\n]*?(?:to the background \\(ID: |in background with ID: )(\\w+)",
+    "Monitor": "task (\\w+)",
+    "SendMessage": "\"resumedAgentId\":\"(\\w+)\""
+  },
+  "job_stop": {
+    "TaskStop": "\"task_id\":\"(\\w+)\""
+  }
+}

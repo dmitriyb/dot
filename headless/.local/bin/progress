@@ -1,0 +1,135 @@
+#!/usr/bin/env python3
+"""Progress of a run by steps. Only a step's own check makes it done; the caller names the step and cannot name the result.
+
+progress start <plan.json>     freeze the plan and its checks; again with a changed file records what changed
+progress open <run> <step>     begin a step; its check runs first, because one that already passes proves nothing
+progress check <run> <step>    run the step's check and record done or failed
+progress wait <run>            record that only the owner can move the run on
+progress show [<run>]          the steps of a run, or all runs
+Plan: {"run": name, "dir": folder of the checks, "steps": [{"name", "check": shell command, "expect": regex its output must hold}]}"""
+import datetime, fcntl, json, os, re, subprocess, sys
+
+CONFIG = os.environ.get("JOURNAL_CONFIG") or os.path.expanduser("~/.claude/journal/journal.json")
+NAME = r"[\w.-]+"
+
+
+def load(path, default=None):
+    if not os.path.exists(path):
+        return default
+    with open(path, encoding="utf-8") as f:
+        return json.load(f)
+
+
+def log(cfg, run, **event):
+    with open(os.path.join(cfg["runs"], run, "log.jsonl"), "a", encoding="utf-8") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        at = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="milliseconds")
+        f.write(json.dumps({"at": at, "session": os.environ.get("CLAUDE_CODE_SESSION_ID"), **event}, ensure_ascii=False) + "\n")
+
+
+def history(cfg, run):
+    path = os.path.join(cfg["runs"], run, "log.jsonl")
+    if not os.path.exists(path):
+        return []
+    with open(path, encoding="utf-8") as f:
+        return [json.loads(l) for l in f if l.strip()]
+
+
+def problems(plan):
+    if not isinstance(plan, dict) or not re.fullmatch(NAME, str(plan.get("run"))):
+        return "the plan needs a `run` name of letters, digits, . _ -"
+    if not os.path.isabs(str(plan.get("dir"))) or not os.path.isdir(plan["dir"]):
+        return "`dir` is not an existing absolute folder"
+    steps = plan.get("steps")
+    if not isinstance(steps, list) or not steps:
+        return "the plan has no steps"
+    names = [s.get("name") for s in steps]
+    if not all(re.fullmatch(NAME, str(n)) for n in names) or len(set(names)) != len(names):
+        return "step names must be present, plain and distinct"
+    return next((f"step {s['name']} needs a `check` and an `expect`" for s in steps if not s.get("check") or not s.get("expect")), "")
+
+
+def start(cfg, path):
+    plan = load(path)
+    trouble = problems(plan)
+    if trouble:
+        sys.exit("progress: " + trouble)
+    frozen = os.path.join(cfg["runs"], plan["run"], "plan.json")
+    old = load(frozen)
+    if old == plan:
+        return print(f"{plan['run']}: already started, unchanged")
+    os.makedirs(os.path.dirname(frozen), exist_ok=True)
+    with open(frozen, "w", encoding="utf-8") as f:
+        json.dump(plan, f, ensure_ascii=False, indent=1)
+    if old is None:
+        log(cfg, plan["run"], event="started")
+        return print(f"{plan['run']}: started, {len(plan['steps'])} steps")
+    was, now = ({s["name"]: s for s in p["steps"]} for p in (old, plan))
+    changed = sorted(n for n in was.keys() | now.keys() if was.get(n) != now.get(n)) + (["dir"] if old["dir"] != plan["dir"] else [])
+    log(cfg, plan["run"], event="plan changed", changed=changed)
+    print(f"{plan['run']}: plan changed: {', '.join(changed) or 'order only'}")
+
+
+def passes(cfg, plan, step):
+    """The exit code alone is not trusted: a check may print FAIL and exit 0."""
+    try:
+        p = subprocess.run(step["check"], shell=True, cwd=plan["dir"], capture_output=True, text=True, errors="replace",
+                           stdin=subprocess.DEVNULL, timeout=step.get("seconds", cfg["check_seconds"]))
+    except subprocess.TimeoutExpired as e:
+        return False, f"no end within {e.timeout:.0f} s"
+    out = p.stdout + p.stderr
+    found = re.search(step["expect"], out, re.M)
+    why = f"exit {p.returncode}, expected text {'found' if found else 'missing'}"
+    return p.returncode == 0 and bool(found), out[-3000:].rstrip() + "\n" + why
+
+
+def states(cfg, plan):
+    """A step whose check changed after it was done is open again."""
+    out = {s["name"]: ("", "") for s in plan["steps"]}
+    for e in history(cfg, plan["run"]):
+        if e.get("step") in out:
+            out[e["step"]] = (e["event"], e["at"])
+        for n in e.get("changed", []):
+            for s in out if n == "dir" else [n]:
+                if out.get(s, ("",))[0]:
+                    out[s] = ("open", e["at"])
+    return out
+
+
+def main(argv):
+    cfg = load(CONFIG)
+    want = {"start": (2,), "open": (3,), "check": (3,), "wait": (2,), "show": (1, 2)}
+    if not argv or len(argv) not in want.get(argv[0], ()):
+        sys.exit(__doc__)
+    if argv[0] == "start":
+        return start(cfg, argv[1])
+    if argv[0] == "show" and len(argv) == 1:
+        runs = sorted(r for r in (os.listdir(cfg["runs"]) if os.path.isdir(cfg["runs"]) else []) if load(os.path.join(cfg["runs"], r, "plan.json")))
+        for r in runs:
+            st = states(cfg, load(os.path.join(cfg["runs"], r, "plan.json")))
+            print(f"{r}: {sum(s == 'done' for s, _ in st.values())} of {len(st)} steps done")
+        return
+    plan = load(os.path.join(cfg["runs"], argv[1], "plan.json")) if re.fullmatch(NAME, argv[1]) else None
+    if not plan:
+        sys.exit(f"progress: no run {argv[1]}")
+    if argv[0] == "show":
+        for n, (state, at) in states(cfg, plan).items():
+            print(f"{state or 'not begun':10} {at[:16].replace('T', ' '):16} {n}")
+        return
+    if argv[0] == "wait":
+        log(cfg, plan["run"], event="waiting for the owner")
+        return print(f"{plan['run']}: waiting for the owner")
+    step = next((s for s in plan["steps"] if s["name"] == argv[2]), None)
+    if not step:
+        sys.exit(f"progress: {plan['run']} has no step {argv[2]}")
+    ok, text = passes(cfg, plan, step)
+    if argv[0] == "open":
+        log(cfg, plan["run"], step=step["name"], event="open", **({"passed_before": True} if ok else {}))
+        return print(f"{plan['run']}/{step['name']}: open" + ("; its check ALREADY PASSES, so it cannot show this step's work" if ok else ""))
+    log(cfg, plan["run"], step=step["name"], event="done" if ok else "failed")
+    print(f"{text}\n{plan['run']}/{step['name']}: {'PASS' if ok else 'FAIL'}")
+    return int(not ok)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
