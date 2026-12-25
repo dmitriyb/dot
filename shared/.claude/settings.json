@@ -10,6 +10,7 @@
   "editorMode": "vim",
   "effortLevel": "high",
   "idleCompaction": false,
+  "cleanupPeriodDays": 3650,
   "permissions": {
     "defaultMode": "plan"
   }
