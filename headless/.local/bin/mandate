@@ -33,6 +33,7 @@ SPOKEN = {"activated": "on", "limit": "limit"}
 COMMAND = r"(?:^|[;&|(`\n]|\$\()\s*(?:\w+=\S*\s+)*(?:(?:env|exec|nohup|time|sudo|command|xargs|timeout\s+\S+|python3?|(?:ba|fi|z)?sh\s+-\w*c)\s+)*[\"']?(?:[^\s\"';&|]*/)?"
 OWNERS = re.compile(COMMAND + r"mandate[\"']?\s+(on|off|limit)\b")
 minute = lambda at: at[:16]
+exact = lambda at: at[:23]
 
 
 def folder(cfg, run):
@@ -137,7 +138,7 @@ def unproven(cfg, events):
 
 
 def spend(cfg, run, events):
-    """{minute: tokens} of the sessions that led the run, their subagents included, each since it took the run. Read files go on where the last reading ended."""
+    """{time: tokens} of the sessions that led the run, their subagents included, each since it took the run. Read files go on where the last reading ended."""
     store = os.path.join(folder(cfg, run), "spend.json")
     try:
         cache = progress.load(store, {})
@@ -166,13 +167,13 @@ def spend(cfg, run, events):
                         if d.get("type") != "assistant" or not msg.get("usage") or not d.get("timestamp"):
                             continue
                         total, seen = sum(msg["usage"].get(k) or 0 for k in journal.USAGE), c["last"].pop(msg.get("id"), 0)
-                        c["rows"][minute(d["timestamp"])] = c["rows"].get(minute(d["timestamp"]), 0) + max(0, total - seen)
+                        c["rows"][exact(d["timestamp"])] = c["rows"].get(exact(d["timestamp"]), 0) + max(0, total - seen)
                         c["last"][msg.get("id")] = max(total, seen)
                         if len(c["last"]) > 50:
                             c["last"].pop(next(iter(c["last"])))
-            for m, n in c["rows"].items():
-                if m >= minute(start):
-                    out[m] += n
+            for at, n in c["rows"].items():
+                if at >= exact(start):
+                    out[at] += n
     if grew:
         with open(f"{store}.{os.getpid()}", "w", encoding="utf-8") as f:
             json.dump(cache, f)
@@ -189,7 +190,14 @@ def standing(cfg, run):
     marks = [e["at"] for e in events if e["event"] in ("activated", "done")]
     begun = [n for n, s in states.items() if s in ("open", "failed")]
     current = begun or [n for n, s in states.items() if not s][:1]
-    slice_ = sum(n for at, n in rows.items() if at > minute(marks[-1])) / 1e6 if marks else 0
+    slice_ = sum(n for at, n in rows.items() if at > exact(marks[-1])) / 1e6 if marks else 0
+    after, dear, turns = collections.Counter(), None, [next((e for e in events if e["event"] == "activated"), None)] + [e for e in events if e["event"] == "done"]
+    for since, done in zip(turns, turns[1:]):
+        took = sum(n for at, n in rows.items() if exact(since["at"]) < at <= exact(done["at"])) / 1e6
+        after[done["step"]] += took
+        beside_it = {e["step"] for e in events[:events.index(done)] if e["event"] == "open"} - {e["step"] for e in events[:events.index(done)] if e["event"] == "done"}
+        share = sum(cost.get(n, 0) for n in beside_it | {done["step"]})
+        dear = (done["step"], took, share) if share and took / share >= cfg["mandate"]["alarm"] else None
     planned = sum(cost[n] for n in current)
     waits = [e for e in events if e["event"] == "waiting for the owner"]
     since = waits[-1]["at"] if waits else None
@@ -199,7 +207,7 @@ def standing(cfg, run):
     tries = collections.Counter(e["step"] for e in events[changes + 1:] if e["event"] == "failed")
     limit, spent = limits[-1], sum(rows.values()) / 1e6
     return {"mandate": m, "plan": plan, "events": events, "states": states, "current": current, "spent": spent, "limit": limit, "slice": slice_, "planned": planned,
-            "pace": slice_ / planned if planned else 0, "waiting": waits[-1].get("what", "") if waits and not back else None, "tries": tries, "lead": lead, "begun": begun,
+            "pace": slice_ / planned if planned else 0, "waiting": waits[-1].get("what", "") if waits and not back else None, "tries": tries, "lead": lead, "begun": begun, "after": after, "dear": dear,
             "changed": [n for n, h in fingerprint(m["dir"], m["protected"]).items() if h != m["hashes"][n]]}
 
 
@@ -225,6 +233,8 @@ def following(cfg, s):
         return "stop", (f"{' and '.join(s['current'])} took {s['slice']:.1f}M of the planned {s['planned']:g}M, {s['pace']:.1f} times the plan. Nothing can be launched. Stop its agent, find where the tokens went, "
                         f"then change the method, split the step or correct its cost: `progress start <plan file> \"<why>\"`.")
     note = f" It already took {s['pace']:.1f} times its planned cost: look at why before going on." if s["pace"] >= set_["alarm"] else ""
+    if s["dear"]:
+        note += f" {s['dear'][0]}, just finished, took {s['dear'][1]:.2f}M where {s['dear'][2]:g}M was planned: find out why, name it in the report, and correct the cost of steps priced the same way."
     worn = [n for n in failed if s["tries"][n] >= set_["tries"]]
     if worn:
         return "method", f"{worn[0]} failed {s['tries'][worn[0]]} times on the same plan. Another try of the same kind is not the next step: change the method or the step and record why with `progress start <plan file> \"<why>\"`." + note
@@ -237,14 +247,14 @@ def following(cfg, s):
         return "open", f"`progress open {run} {s['current'][0]}` and {'give it to ' + ' or '.join(agents) if agents else 'do it in this session, without agents'}." + note
     if any(e["event"] == "acceptance failed" for e in s["events"][max([i for i, e in enumerate(s["events"]) if e["event"] in ("done", "plan changed")], default=-1) + 1:]):
         return "missing", f"every step is done and the acceptance fails: find what the steps miss and add a step for it with `progress start <plan file> \"<why>\"`."
-    return "accept", f"`mandate accept {run}`."
+    return "accept", f"`mandate accept {run}`." + note
 
 
 def report(s):
     """What the final report must hold, from the records and not from memory."""
     m, ev = s["mandate"], s["events"]
     lines = [f"{m['run']}: {m['goal']}", f"spent {s['spent']:.1f}M of {s['limit']:g}M, planned {sum(x['mtok'] for x in s['plan']['steps']):g}M"]
-    lines += [f"  {s['states'][x['name']] or 'not begun':10} {x['name']}, planned {x['mtok']:g}M, by {' or '.join(x['agents']) or 'the session'}" + (", fixed" if x["name"] in m["fixed"] else "") for x in s["plan"]["steps"]]
+    lines += [f"  {s['states'][x['name']] or 'not begun':10} {x['name']}, planned {x['mtok']:g}M, by {' or '.join(x['agents']) or 'the session'}" + (", fixed" if x["name"] in m["fixed"] else "") + (f", done after {s['after'][x['name']]:.2f}M more" if s["states"][x["name"]] == "done" else "") for x in s["plan"]["steps"]]
     for e in ev:
         if e["event"] == "plan changed":
             lines.append(f"changed {minute(e['at']).replace('T', ' ')}: {', '.join(sorted({*e['changed'], *e.get('costs', {}), *e.get('agents', {})})) or 'order'}: {e.get('why', '')}")

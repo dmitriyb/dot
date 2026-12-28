@@ -65,7 +65,7 @@ class World:
     def says(self, text, sid=SID):
         self.line("assistant", sid=sid, message={"id": f"m{self.n}", "content": [{"type": "text", "text": text}]})
 
-    def spends(self, mtok, minutes=2, agent="x", id=None, sid=SID):
+    def spends(self, mtok, minutes=0, agent="x", id=None, sid=SID):
         self.line("assistant", minutes, sid, agent, message={"id": id or f"s{self.n}", "content": [], "usage": {"input_tokens": int(mtok * 1e6)}})
 
     def asks(self, text, minutes=0):
@@ -249,7 +249,7 @@ def core(tmp):
     w.run("progress", "check", "demo", "two")
     check("after the work it is tried again", w.next(), "`mandate accept demo`.")
     code, out = w.run("mandate", "accept", "demo")
-    check("a passing one ends the mandate with the report", (code, out.splitlines()[-1], "done       two, planned 2M, by worker" in out, "acceptance failed" in out), (0, "demo: ACCEPTED, the mandate has ended", True, True))
+    check("a passing one ends the mandate with the report", (code, out.splitlines()[-1], "done       two, planned 2M, by worker, done after 0.00M more" in out, "acceptance failed" in out), (0, "demo: ACCEPTED, the mandate has ended", True, True))
     check("then nothing is held or refused", (w.stop(), w.bash("git commit"), w.hook("UserPromptSubmit", prompt="x"), w.call("AskUserQuestion")), (None, "", None, ""))
     check("an ended run takes no more", w.run("mandate", "next", "demo"), (1, "mandate: demo is not active, accepted"))
     w = World(tmp, "report")
@@ -429,9 +429,22 @@ def money(tmp):
     open(path, "w").write(whole)
     check("and counts once it is whole", (w.spent(), w.spent()), ("spent 1.1M of 10M, planned 3M",) * 2)
 
+    w = World(tmp, "same minute")
+    w.run("progress", "open", "demo", "one"), w.spends(1.2), w.done("one"), w.spends(0.2)
+    check("what a finished step took is not the next one's", ("times" in w.next(), w.bash("ls", agent="x") == ""), (False, False))
+    w.run("progress", "open", "demo", "two"), w.spends(3.9)
+    check("a step is judged within the minute it began", "took 4.1M of the planned 2M" in w.call("Agent"), True)
+    w.done("two")
+    check("a step that ended too dear is told once it is done", w.next(), "`mandate accept demo`. two, just finished, took 4.10M where 2M was planned: find out why, name it in the report, and correct the cost of steps priced the same way.")
+    check("the report says what each step took", w.run("mandate", "show", "demo")[1].splitlines()[3:5], ["  done       one, planned 1M, by worker:sonnet or reader, fixed, done after 1.20M more", "  done       two, planned 2M, by worker, done after 4.10M more"])
+
     w = World(tmp, "both open")
     w.run("progress", "open", "demo", "one"), w.run("progress", "open", "demo", "two"), w.spends(4)
     check("steps that run together share their plan", "times" in w.next(), False)
+    w.done("one")
+    check("also when the first of them ends", "just finished" in w.next(), False)
+    w.spends(3), w.done("two")
+    check("the last one is judged alone, exactly at the alarm", "two, just finished, took 3.00M where 2M was planned" in w.next(), True)
 
     w = World(tmp, "limit")
     w.spends(3, minutes=-60)

@@ -1,7 +1,7 @@
 ---
 name: supervise
 description: "Manual invocation only — the user's way to hand over one long run: writes its mandate with them, then leads subagents to the accepted result without further goes, and reports."
-argument-hint: "<goal, or the mandate file of a run already begun>"
+argument-hint: "<goal, or a mandate file>"
 disable-model-invocation: true
 ---
 
@@ -10,6 +10,8 @@ disable-model-invocation: true
 Invoked as `/supervise $ARGUMENTS`. This session leads; its subagents do the work. The commands decide what is next, what is done and what is accepted; judgement is for how.
 
 ## 1. The mandate
+
+A mandate file as the argument is already written: `mandate try` it, show the owner the screen below and change nothing they did not ask for. If its run is active in this session, go to section 2.
 
 Read what the goal rests on first: the repository, earlier runs of the same kind, what they cost. Then write the file outside the run's folder, form in `mandate` without arguments.
 
@@ -25,14 +27,14 @@ Read what the goal rests on first: the repository, earlier runs of the same kind
 - **Fixed** are the steps the owner cares how they are checked. **Protected** are the acceptance, the inputs and everything a fixed check runs.
 - **Limit**: the sum of the steps with a margin the owner chooses.
 
-`mandate try <file>` until it says ready. Then show the owner in one screen: the goal, how it is accepted, the steps with their costs, the limit, what is forbidden, what only they can do and when it will be needed. They switch it on with the line `try` printed. Nothing of the run starts before that.
+`mandate try <file>` until it says ready. Then show the owner in one screen: the goal, how it is accepted, the steps with their costs, the limit, what is forbidden, what only they can do and when it will be needed. They switch it on with the line `try` printed. Nothing of the run starts before that, and it starts at once then: the output of their command comes to you as a message.
 
 ## 2. The run
 
 Repeat what `mandate next <run>` says until it is accepted. It is derived from the records, so it is right after a compaction and when you are not sure.
 
 - **Give a step to an agent** with the step's name and check, the files it may read and write, what is known, and what to return. One agent for one step; steps that do not touch each other's files run together.
-- **Many small agents of one kind** go through a Workflow that names `agentType` and `model` in every `agent()` call. First two or three of them on the sample, then the volume.
+- **Many small agents of one kind** go through a Workflow that names `agentType` and `model` in every `agent()` call. First two or three of them on the sample, then the volume. Now and then one reports before its file is written: launch again those whose file is missing.
 - **A kind that does not manage the work** is changed in the step's `agents` with the reason, after its output was read and the prompt and the input were ruled out as the cause.
 - **While work runs**, `mandate watch <run>` runs in the background and the turn ends. It wakes the session when the pace, the limit or silence needs a look. No timers and no polling.
 - **An agent's report is not a result.** Run `progress check` yourself. Read the result itself, not only its verdict, on the first step of each kind.
