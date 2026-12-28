@@ -61,8 +61,9 @@ with tempfile.TemporaryDirectory() as tmp:
     softer = [{**base["steps"][0], "expect": "."}, *base["steps"][1:4]]
     check("a changed plan names the steps", run("start", plan(steps=softer)), (0, "demo: plan changed: empty, file"))
     check("a done step with a changed check is open again", states()["file"], "open")
-    check("wait", run("wait", "demo"), (0, "demo: waiting for the owner"))
-    check("wait is recorded", log()[-1]["event"], "waiting for the owner")
+    check("wait", run("wait", "demo", "a key touch"), (0, "Not done: file, liar, exits, hangs. What does not depend on the owner is done before the turn ends."))
+    check("wait is recorded with its reason", (log()[-1]["event"], log()[-1]["what"]), ("waiting for the owner", "a key touch"))
+    check("and needs one", run("wait", "demo", " "), (1, "progress: say what only the owner can do"))
     check("all runs", run("show"), (0, "demo: 0 of 4 steps done"))
 
 print(f"{checks - bad} of {checks} checks pass")

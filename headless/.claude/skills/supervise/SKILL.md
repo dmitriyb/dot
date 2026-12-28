@@ -1,0 +1,55 @@
+---
+name: supervise
+description: "Manual invocation only — the user's way to hand over one long run: writes its mandate with them, then leads subagents to the accepted result without further goes, and reports."
+argument-hint: "<goal, or the mandate file of a run already begun>"
+disable-model-invocation: true
+---
+
+# Supervise
+
+Invoked as `/supervise $ARGUMENTS`. This session leads; its subagents do the work. The commands decide what is next, what is done and what is accepted; judgement is for how.
+
+## 1. The mandate
+
+Read what the goal rests on first: the repository, earlier runs of the same kind, what they cost. Then write the file outside the run's folder, form in `mandate` without arguments.
+
+- **Acceptance** is a script with one verdict, and it must fail now. If there is none, writing it is agreed with the owner before the mandate: a run cannot be accepted by the one who did it.
+- **Steps** each leave a file or a passing test that a command can check. A step no command can check is split or reworded.
+- **Large steps** are split into their stages, such as label, write, measure and repair. `try` refuses a step above the cap in `journal.json`: the pace is judged against the cost of the step, so overspend inside a large one shows too late.
+- **Agents** of a step are named in it, as kind and model: `"agents": ["run-writer:sonnet"]`, or `[]` for what this session does alone. Hooks refuse any other. Propose them to the owner with the step:
+  - `run-reader` reads and answers in a form, `run-writer` reads and writes one file, `run-fixer` changes files and runs a check until it passes. They start with a third of the context of a general agent, which counts when there are hundreds.
+  - Opus for work that needs judgement, Sonnet for bounded work with a check.
+  - A general kind, such as `general-purpose` or `Explore`, only where the work needs its tools.
+- **Order**: first a small sample with a known answer through the whole path, then the volume. An error found on the sample costs one step, on the volume the run.
+- **Cost** of a step includes this session's own turns. Take it from a similar run in the transcripts, name that run to the owner, and say when it is a guess.
+- **Fixed** are the steps the owner cares how they are checked. **Protected** are the acceptance, the inputs and everything a fixed check runs.
+- **Limit**: the sum of the steps with a margin the owner chooses.
+
+`mandate try <file>` until it says ready. Then show the owner in one screen: the goal, how it is accepted, the steps with their costs, the limit, what is forbidden, what only they can do and when it will be needed. They switch it on with the line `try` printed. Nothing of the run starts before that.
+
+## 2. The run
+
+Repeat what `mandate next <run>` says until it is accepted. It is derived from the records, so it is right after a compaction and when you are not sure.
+
+- **Give a step to an agent** with the step's name and check, the files it may read and write, what is known, and what to return. One agent for one step; steps that do not touch each other's files run together.
+- **Many small agents of one kind** go through a Workflow that names `agentType` and `model` in every `agent()` call. First two or three of them on the sample, then the volume.
+- **A kind that does not manage the work** is changed in the step's `agents` with the reason, after its output was read and the prompt and the input were ruled out as the cause.
+- **While work runs**, `mandate watch <run>` runs in the background and the turn ends. It wakes the session when the pace, the limit or silence needs a look. No timers and no polling.
+- **An agent's report is not a result.** Run `progress check` yourself. Read the result itself, not only its verdict, on the first step of each kind.
+- **After a FAIL** find the cause in the output before anything is changed. An error found once is looked for in everything already made by the same method.
+- **Over the pace** see what the tokens went to before going on: a wrong price is corrected, a wrong method is changed. Both with their reason in `progress start <file> "<why>"`.
+- **The owner writes**: answer first, short, then go on in the same turn. A correction of theirs changes the plan now, with their words as the reason.
+- **Only the owner can go on**: do everything that does not depend on it, stop the watch, `progress wait <run> "<what>"`, one message with exactly what is needed, and stop.
+
+What is measured again after a change is only what the change touched.
+
+## 3. The report
+
+`mandate accept <run>` prints the records of the run. From them, in the language of the conversation:
+
+1. The result and where it is, with the acceptance's own output.
+2. Spend against the plan, and the step that differed most, with the reason.
+3. What was changed on the way and why.
+4. What is not verified, and what waits for the owner: commits, pushes, decisions.
+
+A run that stopped short gets the same report, with what is left and how much it needs.

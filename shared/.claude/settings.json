@@ -6,6 +6,7 @@
   "autoUpdatesChannel": "latest",
   "enableAllProjectMcpServers": true,
   "skipAutoPermissionPrompt": true,
+  "skipWorkflowUsageWarning": true,
   "theme": "dark-ansi",
   "editorMode": "vim",
   "effortLevel": "high",

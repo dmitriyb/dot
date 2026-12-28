@@ -23,6 +23,16 @@
             "timeout": 30
           }
         ]
+      },
+      {
+        "matcher": "",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/home/dev/.local/bin/mandate hook",
+            "timeout": 30
+          }
+        ]
       }
     ],
     "UserPromptSubmit": [
@@ -43,6 +53,15 @@
             "timeout": 10
           }
         ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/home/dev/.local/bin/mandate hook",
+            "timeout": 30
+          }
+        ]
       }
     ],
     "Stop": [
@@ -61,6 +80,15 @@
             "type": "command",
             "command": "/home/dev/.local/bin/miss hook",
             "timeout": 10
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/home/dev/.local/bin/mandate hook",
+            "timeout": 30
           }
         ]
       }
@@ -117,6 +145,27 @@
             "type": "command",
             "command": "/home/dev/.local/bin/miss hook",
             "timeout": 10
+          }
+        ]
+      },
+      {
+        "matcher": "compact|resume",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/home/dev/.local/bin/mandate hook",
+            "timeout": 30
+          }
+        ]
+      }
+    ],
+    "SubagentStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/home/dev/.local/bin/mandate hook",
+            "timeout": 30
           }
         ]
       }

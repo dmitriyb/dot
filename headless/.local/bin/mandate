@@ -1,0 +1,527 @@
+#!/usr/bin/env python3
+"""A mandate: the owner's go for one run, given once, with a core that scripts hold. The session that has it leads the run; its subagents work.
+
+The owner, typed after `!` in the session that leads:
+mandate on <file>            switch it on here; also moves a run to this session
+mandate off <run>            withdraw it
+mandate limit <run> <M>      a new total, in millions of tokens
+The agent:
+mandate try <file>           would `on` take it; the acceptance is run once and must not pass yet
+mandate next <run>           the one next action
+mandate accept <run>         the acceptance, on unchanged files; PASS ends the mandate
+mandate watch <run>          runs in the background and ends with one line when the run needs a look
+mandate show [<run>]         goal, steps, spend, changes of plan
+mandate hook                 for the hooks; what it cannot decide it refuses to launch
+File: {"run", "dir", "goal", "acceptance": {"check", "expect"}, "limit": M tokens, "steps": [{"name", "check", "expect", "mtok", "agents"}],
+"fixed": [step names], "protected": [files or folders in dir that cannot change], "never": [what is forbidden besides the usual]}"""
+import collections, datetime, glob, hashlib, importlib.machinery, importlib.util, json, os, re, sys, time
+
+sys.dont_write_bytecode = True
+HERE = os.path.dirname(os.path.realpath(__file__))
+
+
+def beside(name):
+    spec = importlib.util.spec_from_loader(name, importlib.machinery.SourceFileLoader(name, os.path.join(HERE, name)))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+journal, progress = beside("journal"), beside("progress")
+ENDS = ("activated", "off", "accepted")
+SPOKEN = {"activated": "on", "limit": "limit"}
+COMMAND = r"(?:^|[;&|(`\n]|\$\()\s*(?:\w+=\S*\s+)*(?:(?:env|exec|nohup|time|sudo|command|xargs|timeout\s+\S+|python3?|(?:ba|fi|z)?sh\s+-\w*c)\s+)*[\"']?(?:[^\s\"';&|]*/)?"
+OWNERS = re.compile(COMMAND + r"mandate[\"']?\s+(on|off|limit)\b")
+minute = lambda at: at[:16]
+
+
+def folder(cfg, run):
+    return os.path.join(cfg["runs"], run)
+
+
+def fingerprint(root, names):
+    """{name: hash} of files and whole folders; a missing one has none."""
+    out = {}
+    for name in names:
+        path, h = os.path.join(root, name), hashlib.sha256()
+        files = [path] if os.path.isfile(path) else sorted(f for f in glob.glob(path + "/**", recursive=True, include_hidden=True) if os.path.isfile(f))
+        for f in files:
+            with open(f, "rb") as g:
+                h.update(os.path.relpath(f, root).encode() + b"\0" + g.read() + b"\0")
+        out[name] = h.hexdigest() if files else None
+    return out
+
+
+def covered(path, names):
+    return any(path == n or path.startswith(n.rstrip("/") + "/") for n in (os.path.normpath(n) for n in names))
+
+
+def problems(cfg, m):
+    trouble = progress.problems(m) or progress.terms(cfg, m["steps"])
+    if trouble:
+        return trouble
+    goal, acceptance = m.get("goal"), m.get("acceptance")
+    if not isinstance(goal, str) or not goal.strip():
+        return "the mandate has no `goal`"
+    if not isinstance(acceptance, dict) or not acceptance.get("check") or not acceptance.get("expect"):
+        return "`acceptance` needs a `check` and an `expect`"
+    if not isinstance(m.get("limit"), (int, float)) or isinstance(m["limit"], bool) or m["limit"] <= 0:
+        return "`limit` is a number above zero, in millions of tokens"
+    planned = sum(s["mtok"] for s in m["steps"])
+    if planned > m["limit"]:
+        return f"the steps are planned at {planned:g}M, over the limit of {m['limit']:g}M"
+    if any(not isinstance(m.get(k), list) or not all(isinstance(v, str) for v in m[k]) for k in ("fixed", "protected", "never")):
+        return "`fixed`, `protected` and `never` are lists of texts, empty if there is nothing"
+    unknown = [n for n in m["fixed"] if n not in [s["name"] for s in m["steps"]]]
+    if unknown:
+        return "`fixed` names no step: " + ", ".join(unknown)
+    missing = [n for n, h in fingerprint(m["dir"], m["protected"]).items() if not h or os.path.isabs(n) or n.startswith("..")]
+    if missing:
+        return "`protected` names nothing in `dir`: " + ", ".join(missing)
+    checks = [acceptance["check"]] + [s["check"] for s in m["steps"] if s["name"] in m["fixed"]]
+    loose = [n for n in named(m["dir"], checks, os.path.isfile) if not covered(n, m["protected"]) and (not n.startswith("..") or os.access(os.path.join(m["dir"], n), os.W_OK))]
+    return f"a check runs files the mandate does not protect: {', '.join(loose)}" if loose else ""
+
+
+def named(root, checks, kind):
+    """The existing files or folders that the text of the checks names, relative to the run's folder."""
+    root = os.path.realpath(root)
+    paths = {os.path.realpath(os.path.join(root, w)) for c in checks for w in re.findall(r"[\w./-]+", c)}
+    return sorted(os.path.relpath(p, root) for p in paths if kind(p) and p != root)
+
+
+def proven(cfg, m):
+    """An acceptance that already passes would accept no work at all."""
+    ok, out = progress.passes(cfg, m, m["acceptance"])
+    return "the acceptance already passes, so it cannot show the work" if ok else "", out
+
+
+def of_session(cfg, session):
+    """The run this session leads now, or None."""
+    for path in glob.glob(os.path.join(cfg["runs"], "*", "mandate.json")):
+        run = os.path.basename(os.path.dirname(path))
+        last = next((e for e in reversed(progress.history(cfg, run)) if e["event"] in ENDS), None)
+        if last and last["event"] == "activated" and last["session"] == session:
+            return run
+    return None
+
+
+def transcript(cfg, session):
+    return next(iter(glob.glob(os.path.join(cfg["transcripts"], "*", session + ".jsonl"))), None)
+
+
+def typed(cfg, session):
+    """How many times the owner typed each command in the session: only the transcript knows who did."""
+    out, path = collections.Counter(), transcript(cfg, session)
+    if path:
+        with open(path, "rb") as f:
+            for raw in f:
+                if b"<bash-input>" not in raw or b"mandate" not in raw:
+                    continue
+                try:
+                    d = json.loads(raw)
+                except ValueError:
+                    continue
+                text = journal.text_of((d.get("message") or {}).get("content"))
+                if d.get("type") == "user" and not d.get("isSidechain") and text.startswith("<bash-input>"):
+                    found = re.search(r"mandate[\"']?\s+(on|limit)\b", text)
+                    out[found[1] if found else ""] += 1
+    return out
+
+
+def unproven(cfg, events):
+    """The recorded acts of the owner that no transcript shows them typing."""
+    said = {s: typed(cfg, s) for s in {e["session"] for e in events if e["event"] in SPOKEN}}
+    done = collections.Counter((e["session"], SPOKEN[e["event"]]) for e in events if e["event"] in SPOKEN)
+    return [f"mandate {k}" for (s, k), n in done.items() if n > said[s][k]]
+
+
+def spend(cfg, run, events):
+    """{minute: tokens} of the sessions that led the run, their subagents included, each since it took the run. Read files go on where the last reading ended."""
+    store = os.path.join(folder(cfg, run), "spend.json")
+    try:
+        cache = progress.load(store, {})
+    except ValueError:
+        cache = {}
+    since, out, grew = {}, collections.Counter(), False
+    for e in events:
+        if e["event"] == "activated":
+            since.setdefault(e["session"], e["at"])
+    for session, start in since.items():
+        main = transcript(cfg, session)
+        for path in [main] + glob.glob(main[:-6] + "/subagents/**/agent-*.jsonl", recursive=True) if main else []:
+            c = cache.setdefault(path, {"pos": 0, "rows": {}, "last": {}})
+            if os.path.getsize(path) > c["pos"]:
+                grew = True
+                with open(path, "rb") as f:
+                    f.seek(c["pos"])
+                    for raw in f:
+                        if not raw.endswith(b"\n"):
+                            break
+                        c["pos"] += len(raw)
+                        if b'"usage"' not in raw:
+                            continue
+                        d = json.loads(raw)
+                        msg = d.get("message") if isinstance(d.get("message"), dict) else {}
+                        if d.get("type") != "assistant" or not msg.get("usage") or not d.get("timestamp"):
+                            continue
+                        total, seen = sum(msg["usage"].get(k) or 0 for k in journal.USAGE), c["last"].pop(msg.get("id"), 0)
+                        c["rows"][minute(d["timestamp"])] = c["rows"].get(minute(d["timestamp"]), 0) + max(0, total - seen)
+                        c["last"][msg.get("id")] = max(total, seen)
+                        if len(c["last"]) > 50:
+                            c["last"].pop(next(iter(c["last"])))
+            for m, n in c["rows"].items():
+                if m >= minute(start):
+                    out[m] += n
+    if grew:
+        with open(f"{store}.{os.getpid()}", "w", encoding="utf-8") as f:
+            json.dump(cache, f)
+        os.replace(f.name, store)
+    return out
+
+
+def standing(cfg, run):
+    """Everything `next`, the hooks and `watch` decide by, derived from the log, the plan and the transcripts."""
+    m, plan, events = progress.load(os.path.join(folder(cfg, run), "mandate.json")), progress.load(os.path.join(folder(cfg, run), "plan.json")), progress.history(cfg, run)
+    rows, limits = spend(cfg, run, events), [e["mtok"] for e in events if e["event"] in ("limit", "activated") and e.get("mtok")]
+    states = {n: s for n, (s, _) in progress.states(cfg, plan).items()}
+    cost = {s["name"]: s["mtok"] for s in plan["steps"]}
+    marks = [e["at"] for e in events if e["event"] in ("activated", "done")]
+    begun = [n for n, s in states.items() if s in ("open", "failed")]
+    current = begun or [n for n, s in states.items() if not s][:1]
+    slice_ = sum(n for at, n in rows.items() if at > minute(marks[-1])) / 1e6 if marks else 0
+    planned = sum(cost[n] for n in current)
+    waits = [e for e in events if e["event"] == "waiting for the owner"]
+    since = waits[-1]["at"] if waits else None
+    lead = [e["session"] for e in events if e["event"] == "activated"][-1]
+    back = bool(since) and any(e["at"] and journal.moment(e["at"]) > journal.moment(since) for e in owner_events(cfg, lead))
+    changes = max([i for i, e in enumerate(events) if e["event"] == "plan changed"], default=-1)
+    tries = collections.Counter(e["step"] for e in events[changes + 1:] if e["event"] == "failed")
+    limit, spent = limits[-1], sum(rows.values()) / 1e6
+    return {"mandate": m, "plan": plan, "events": events, "states": states, "current": current, "spent": spent, "limit": limit, "slice": slice_, "planned": planned,
+            "pace": slice_ / planned if planned else 0, "waiting": waits[-1].get("what", "") if waits and not back else None, "tries": tries, "lead": lead, "begun": begun,
+            "changed": [n for n, h in fingerprint(m["dir"], m["protected"]).items() if h != m["hashes"][n]]}
+
+
+def owner_events(cfg, session):
+    path = transcript(cfg, session)
+    if not path:
+        return []
+    journal.build(path, cfg)
+    return [e for e in journal.stored(journal.journal_path(path, cfg)) if e["kind"] == "owner"]
+
+
+def following(cfg, s):
+    """(kind, text) of the one next action."""
+    run, set_ = s["mandate"]["run"], cfg["mandate"]
+    failed = [n for n in s["current"] if s["states"][n] == "failed"]
+    if s["changed"]:
+        return "changed", f"these files are fixed by the mandate and were changed: {', '.join(s['changed'])}. Restore them exactly; nothing is accepted before that."
+    if s["waiting"] is not None:
+        return "wait", f"nothing until the owner acts: {s['waiting']}."
+    if s["spent"] >= s["limit"]:
+        return "limit", f"the limit is reached, {s['spent']:.1f}M of {s['limit']:g}M. Stop the agents, then `progress wait {run} \"<what is done, what is left, how much more it needs>\"` and report."
+    if s["pace"] >= set_["stop"]:
+        return "stop", (f"{' and '.join(s['current'])} took {s['slice']:.1f}M of the planned {s['planned']:g}M, {s['pace']:.1f} times the plan. Nothing can be launched. Stop its agent, find where the tokens went, "
+                        f"then change the method, split the step or correct its cost: `progress start <plan file> \"<why>\"`.")
+    note = f" It already took {s['pace']:.1f} times its planned cost: look at why before going on." if s["pace"] >= set_["alarm"] else ""
+    worn = [n for n in failed if s["tries"][n] >= set_["tries"]]
+    if worn:
+        return "method", f"{worn[0]} failed {s['tries'][worn[0]]} times on the same plan. Another try of the same kind is not the next step: change the method or the step and record why with `progress start <plan file> \"<why>\"`." + note
+    if failed:
+        return "repair", f"{failed[0]} failed its check. Find the cause in the check's output, fix it, then `progress check {run} {failed[0]}`." + note
+    if s["current"] and s["states"][s["current"][0]]:
+        return "work", f"finish {s['current'][0]}, then `progress check {run} {s['current'][0]}`." + note
+    if s["current"]:
+        agents = next(x["agents"] for x in s["plan"]["steps"] if x["name"] == s["current"][0])
+        return "open", f"`progress open {run} {s['current'][0]}` and {'give it to ' + ' or '.join(agents) if agents else 'do it in this session, without agents'}." + note
+    if any(e["event"] == "acceptance failed" for e in s["events"][max([i for i, e in enumerate(s["events"]) if e["event"] in ("done", "plan changed")], default=-1) + 1:]):
+        return "missing", f"every step is done and the acceptance fails: find what the steps miss and add a step for it with `progress start <plan file> \"<why>\"`."
+    return "accept", f"`mandate accept {run}`."
+
+
+def report(s):
+    """What the final report must hold, from the records and not from memory."""
+    m, ev = s["mandate"], s["events"]
+    lines = [f"{m['run']}: {m['goal']}", f"spent {s['spent']:.1f}M of {s['limit']:g}M, planned {sum(x['mtok'] for x in s['plan']['steps']):g}M"]
+    lines += [f"  {s['states'][x['name']] or 'not begun':10} {x['name']}, planned {x['mtok']:g}M, by {' or '.join(x['agents']) or 'the session'}" + (", fixed" if x["name"] in m["fixed"] else "") for x in s["plan"]["steps"]]
+    for e in ev:
+        if e["event"] == "plan changed":
+            lines.append(f"changed {minute(e['at']).replace('T', ' ')}: {', '.join(sorted({*e['changed'], *e.get('costs', {}), *e.get('agents', {})})) or 'order'}: {e.get('why', '')}")
+        elif e["event"] in ("alarm", "stuck", "limit", "waiting for the owner", "acceptance failed"):
+            lines.append(f"{e['event']} {minute(e['at']).replace('T', ' ')}" + "".join(f": {e[k]}" for k in ("text", "what", "mtok") if e.get(k)))
+    return "\n".join(lines)
+
+
+def words(cfg, name, s):
+    m = s["mandate"]
+    with open(os.path.join(os.path.dirname(os.path.realpath(journal.CONFIG)), name), encoding="utf-8") as f:
+        return f.read().format(run=m["run"], goal=m["goal"], dir=m["dir"], fixed=", ".join(m["fixed"]) or "none", protected=", ".join(m["protected"]) or "none", limit=f"{s['limit']:g}", spent=f"{s['spent']:.1f}",
+                               never="Forbidden besides: " + "; ".join(m["never"]) if m["never"] else "", next=following(cfg, s)[1])
+
+
+def judged(cfg, run):
+    """What a tool call is refused by; kept for some seconds, since a run makes many calls."""
+    path, log_path = os.path.join(folder(cfg, run), "judged.json"), os.path.join(folder(cfg, run), "log.jsonl")
+    if os.path.exists(path) and os.path.getmtime(path) > max(os.path.getmtime(log_path), time.time() - cfg["mandate"]["recheck_seconds"]):
+        return progress.load(path)
+    s = standing(cfg, run)
+    out = {"kind": "limit" if s["spent"] >= s["limit"] else "stop" if s["pace"] >= cfg["mandate"]["stop"] else "", "text": following(cfg, s)[1],
+           "open": s["begun"], "agents": sorted({a for x in s["plan"]["steps"] if x["name"] in s["begun"] for a in x["agents"]})}
+    with open(f"{path}.{os.getpid()}", "w", encoding="utf-8") as f:
+        json.dump(out, f)
+    os.replace(f.name, path)
+    return out
+
+
+def fits(cfg, roles, kind, model):
+    """Whether an open step is for this kind of agent; a launch that names no model is judged again at the agent's first call."""
+    for role in roles:
+        name, _, family = role.rpartition(":")
+        if family not in cfg["mandate"]["models"]:
+            name, family = role, ""
+        if name == kind and (not family or not model or family in model):
+            return True
+    return False
+
+
+def launched(tool, inp):
+    """[(kind, model)] a launch names in its text; what a workflow computes is judged at its agents' first calls."""
+    if tool == "Agent":
+        return [(inp.get("subagent_type") or "general-purpose", inp.get("model") or "")]
+    script = inp.get("script") or ""
+    if not script and os.path.exists(inp.get("scriptPath") or ""):
+        with open(inp["scriptPath"], encoding="utf-8") as f:
+            script = f.read()
+    named = re.findall(r"agentType[\"']?\s*:\s*[\"'`]([^\"'`$]+)[\"'`]", script)
+    return [(k, "") for k in named] if named or "agentType" in script or "agent(" not in script else [("workflow-subagent", "")]
+
+
+def refusal(cfg, d):
+    """Why this tool call may not run, or nothing."""
+    tool, inp, set_ = d["tool_name"], d.get("tool_input") or {}, cfg["mandate"]
+    command = str(inp.get("command") or "")
+    act = OWNERS.search(command)
+    if act:
+        return f"`mandate {act[1]}` is the owner's: they type it after `!` in this session."
+    run = of_session(cfg, d["session_id"])
+    if not run:
+        return ""
+    path = "" if tool in ("Read", "Grep", "Glob") else inp.get("file_path") or inp.get("notebook_path") or ""
+    text = json.dumps(inp, ensure_ascii=False) + (os.path.realpath(path) if path else "")
+    closed = next((g for g in set_["guarded"] if g in text), None) if tool not in ("Read", "Grep", "Glob") else None
+    if closed:
+        return f"the call names {closed}, which holds the mandate's own records and rules. `mandate show {run}` and Read show what is there."
+    never = next((re.search(COMMAND + f"({p})", command) for p in set_["never"] if re.search(COMMAND + f"({p})", command)), None)
+    if never:
+        return f"a mandate never covers `{never[1].strip()}`. Finish what does not depend on it, then `progress wait {run} \"<what the owner has to do>\"`."
+    m = progress.load(os.path.join(folder(cfg, run), "mandate.json"))
+    if path and covered(os.path.relpath(os.path.realpath(path), os.path.realpath(m["dir"])), m["protected"]):
+        return f"the mandate fixes {os.path.basename(path)}; it cannot change while the run lasts."
+    if tool in set_["asks"]:
+        return f"under a mandate you decide what it leaves open and record it. What only the owner can do goes into `progress wait {run} \"<what>\"`."
+    state, worker = judged(cfg, run), d.get("agent_id")
+    if state["kind"] == "limit" and tool not in set_["agent_end" if worker else "past_limit"] and not (not worker and re.fullmatch(r"\s*(?:progress|mandate)\s[^;&|`$<>\n]*", command)):
+        return ("the run's token limit is reached. End now and report what is done." if worker else state["text"])
+    if state["kind"] == "stop" and (tool not in set_["agent_end"] if worker else tool in set_["launch"]):
+        return ("this step took twice its planned cost. End now and report what is done and what is left." if worker else state["text"])
+    if worker and tool not in set_["agent_end"] and d.get("agent_type") not in set_["helpers"] and not fits(cfg, state["agents"], d.get("agent_type"), d.get("model") or ""):
+        return f"no open step is for {d.get('agent_type')} on {d.get('model')}. End now and report that and what is done."
+    if tool in set_["launch"] and not state["open"]:
+        return f"no step is open, so nobody knows whose work and cost this is. Next: {state['text']}"
+    stray = [k for k, model in launched(tool, inp) if not fits(cfg, state["agents"], k, model)] if tool in ("Agent", "Workflow") else []
+    if stray:
+        return (f"{', '.join(state['open'])} is for {' or '.join(state['agents']) or 'this session alone'}, not for {', '.join(sorted(set(stray)))}. "
+                "Launch what the step names, or change its `agents` with `progress start <plan file> \"<why>\"`.")
+    return ""
+
+
+def hold(cfg, d, run, s):
+    """Why the turn may not end, or nothing. It ends when work is running under a watch, when only the owner can go on, or when holding it several times in a row changed nothing."""
+    kind, text = following(cfg, s)
+    tasks = d.get("background_tasks") or []
+    watch = [t for t in tasks if re.search(COMMAND + r"mandate[\"']?\s+watch\b", t.get("command") or "")]
+    work, wakes = [t for t in tasks if t not in watch], d.get("session_crons") or []
+    if kind == "wait":
+        why = "Only the owner can move the run on, so nothing may wake this session meanwhile: stop the watch and delete the scheduled prompts." if watch or wakes else ""
+    elif kind == "changed":
+        why = f"The mandate is active: {text}"
+    elif work:
+        why = "" if watch else f"Work is running and nobody watches it: start `mandate watch {run}` in the background, then end the turn."
+    else:
+        why = f"The mandate is active and nothing is running. Next: {text}"
+    last = s["events"][-cfg["mandate"]["holds"]:]
+    if why and all(e["event"] == "held" for e in last) and journal.moment(last[0]["at"]) > datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(minutes=cfg["mandate"]["hold_minutes"]):
+        progress.log(cfg, run, event="stuck", text=text)
+        return ""
+    if why:
+        progress.log(cfg, run, event="held", text=text)
+    return why
+
+
+def hook(cfg, d):
+    event = d["hook_event_name"]
+    if event == "PreToolUse":
+        why = refusal(cfg, d)
+        if why:
+            print("MANDATE: " + why, file=sys.stderr)
+        return 2 if why else 0
+    run = of_session(cfg, d["session_id"])
+    if not run:
+        return 0
+    s = standing(cfg, run)
+    fake = unproven(cfg, s["events"])
+    if fake and event == "Stop":
+        return 0
+    if fake:
+        text = f"The mandate {run} gives no authority: the transcript does not show the owner typing {' or '.join(fake)}. Tell the owner, and work by the ordinary rules."
+    elif event == "Stop":
+        why = hold(cfg, d, run, s)
+        if why:
+            print(json.dumps({"decision": "block", "reason": why}, ensure_ascii=False))
+        return 0
+    elif event == "SubagentStart":
+        text = words(cfg, "mandate-worker.md", s)
+    elif event == "SessionStart":
+        text = words(cfg, "mandate.md", s)
+    else:
+        text = f"The mandate {run} is active. A question from the owner gets its answer first, then the work goes on. Next: {following(cfg, s)[1]}"
+    print(json.dumps({"hookSpecificOutput": {"hookEventName": event, "additionalContext": text}}, ensure_ascii=False))
+    return 0
+
+
+def turn_on(cfg, path):
+    session = os.environ.get("CLAUDE_CODE_SESSION_ID") or sys.exit("mandate: type it after `!` in the session that is to lead the run")
+    m = progress.load(path) or sys.exit(f"mandate: no file {path}")
+    trouble = problems(cfg, m)
+    other = of_session(cfg, session)
+    if trouble or other and other != m["run"]:
+        sys.exit("mandate: " + (trouble or f"this session already leads {other}"))
+    frozen, old = os.path.join(folder(cfg, m["run"]), "mandate.json"), None
+    if os.path.exists(frozen):
+        old = progress.load(frozen)
+        hashes = old.pop("hashes")
+    if old != m:
+        trouble = proven(cfg, m)[0]
+        if trouble:
+            sys.exit("mandate: " + trouble)
+        moved = [n for n, h in fingerprint(old["dir"], hashes).items() if h != hashes[n]] if old else []
+        if moved:
+            print(f"ATTENTION: changed since the mandate was given, and fixed from now on as they are: {', '.join(moved)}")
+        os.makedirs(folder(cfg, m["run"]), exist_ok=True)
+        with open(frozen, "w", encoding="utf-8") as f:
+            json.dump({**m, "hashes": fingerprint(m["dir"], m["protected"])}, f, ensure_ascii=False, indent=1)
+        progress.freeze(cfg, {k: m[k] for k in ("run", "dir", "steps")}, "the owner changed the mandate")
+    progress.log(cfg, m["run"], event="activated", **({} if old == m else {"mtok": m["limit"]}))
+    print(words(cfg, "mandate.md", standing(cfg, m["run"])))
+
+
+def accept(cfg, run):
+    s = standing(cfg, run)
+    m, left = s["mandate"], [n for n in s["mandate"]["fixed"] if s["states"].get(n) != "done"]
+    if s["changed"] or left:
+        ok, out = False, f"changed though fixed: {', '.join(s['changed'])}" if s["changed"] else f"fixed steps not done: {', '.join(left)}"
+    else:
+        ok, out = progress.passes(cfg, m, m["acceptance"])
+        ok = ok and not [n for n, h in fingerprint(m["dir"], m["protected"]).items() if h != m["hashes"][n]]
+    progress.log(cfg, run, event="accepted" if ok else "acceptance failed")
+    print(out)
+    print(report(standing(cfg, run)) + f"\n{run}: ACCEPTED, the mandate has ended" if ok else f"{run}: NOT ACCEPTED")
+    return int(not ok)
+
+
+def alarm(cfg, s, now):
+    """One line the first time something needs a look, nothing when it was already told."""
+    told = [(e.get("about"), e.get("level", 0)) for e in s["events"] if e["event"] == "alarm"]
+    kind, text = following(cfg, s)
+    if kind in ("changed", "limit") and (kind, 0) not in told[-1:]:
+        return {"about": kind, "level": 0, "text": text}
+    if kind == "limit":
+        return None
+    step = " and ".join(s["current"])
+    level = max((l for l in (cfg["mandate"]["alarm"], cfg["mandate"]["stop"]) if s["pace"] >= l), default=0)
+    mark = f"pace of {step} at {s['planned']:g}M"
+    if level and not any(a == mark and l >= level for a, l in told):
+        return {"about": mark, "level": level, "text": f"{step} took {s['slice']:.1f}M of the planned {s['planned']:g}M, {s['pace']:.1f} times the plan"}
+    main = transcript(cfg, s["lead"])
+    grown = max((os.path.getmtime(f) for f in glob.glob(main[:-6] + "/subagents/**/*.jsonl", recursive=True)), default=os.path.getmtime(main)) if main else now
+    idle, mark = (now - grown) / 60, f"silence since {int(grown)}"
+    if idle >= max([cfg["mandate"]["idle_minutes"]] + [2 * l for a, l in told if a == mark]):
+        return {"about": mark, "level": int(idle), "text": f"no agent wrote anything for {int(idle)} minutes: see what runs, and end it if it hangs"}
+    return None
+
+
+def watch(cfg, run):
+    while True:
+        s = standing(cfg, run)
+        if next(e["event"] for e in reversed(s["events"]) if e["event"] in ENDS) != "activated":
+            return print(f"{run}: the mandate has ended")
+        found = alarm(cfg, s, time.time())
+        if found:
+            progress.log(cfg, run, event="alarm", **found)
+            return print(f"{run}: {found['text']}\nNext: {following(cfg, s)[1]}")
+        time.sleep(cfg["mandate"]["watch_seconds"])
+
+
+def main(argv):
+    with open(journal.CONFIG, encoding="utf-8") as f:
+        cfg = json.load(f)
+    want = {"on": 2, "off": 2, "limit": 3, "try": 2, "next": 2, "accept": 2, "watch": 2, "show": len(argv) if len(argv) < 3 else 0, "hook": 1}
+    if not argv or len(argv) != want.get(argv[0]):
+        sys.exit(__doc__)
+    if argv[0] == "hook" and "mandate" not in cfg:
+        return 0
+    if argv[0] == "hook":
+        d = {}
+        try:
+            d = json.load(sys.stdin)
+            return hook(cfg, d)
+        except Exception as e:
+            os.makedirs(cfg["journals"], exist_ok=True)
+            with open(os.path.join(cfg["journals"], "errors.log"), "a", encoding="utf-8") as f:
+                f.write(f"{datetime.datetime.now(datetime.timezone.utc).isoformat()} mandate {d.get('hook_event_name')} {type(e).__name__}: {e}\n")
+            if d.get("hook_event_name") == "PreToolUse" and d.get("tool_name") in cfg["mandate"]["launch"]:
+                print(f"MANDATE: the hook failed, {type(e).__name__}: {e}. Nothing is launched until the owner looks at it.", file=sys.stderr)
+                return 2
+            return 0
+    if argv[0] == "try":
+        m = progress.load(argv[1]) or sys.exit(f"mandate: no file {argv[1]}")
+        trouble = problems(cfg, m)
+        out = ""
+        if not trouble:
+            trouble, out = proven(cfg, m)
+            open_ = [n for n in named(m["dir"], [m["acceptance"]["check"]], os.path.isdir) if not covered(n, m["protected"])]
+            out += f"\nNot protected, though the acceptance names it: {', '.join(open_)}. Right for a result, wrong for tests." if open_ else ""
+        print(out + ("\n" if out else "") + (f"mandate: {trouble}" if trouble else f"{m['run']}: ready. The owner switches it on with: ! mandate on {os.path.abspath(argv[1])}"))
+        return int(bool(trouble))
+    if argv[0] == "on":
+        return turn_on(cfg, argv[1])
+    if argv[0] == "show" and len(argv) == 1:
+        for path in sorted(glob.glob(os.path.join(cfg["runs"], "*", "mandate.json"))):
+            run = os.path.basename(os.path.dirname(path))
+            print(f"{run}: {next((e['event'] for e in reversed(progress.history(cfg, run)) if e['event'] in ENDS), 'never on')}")
+        return
+    run = argv[1]
+    if not re.fullmatch(progress.NAME, run) or not os.path.exists(os.path.join(folder(cfg, run), "mandate.json")):
+        sys.exit(f"mandate: no run {run}")
+    ended = next((e["event"] for e in reversed(progress.history(cfg, run)) if e["event"] in ENDS), "never on")
+    if argv[0] == "show":
+        return print(f"{ended}\n{report(standing(cfg, run))}")
+    if ended != "activated":
+        sys.exit(f"mandate: {run} is not active, {ended}")
+    if argv[0] == "off":
+        progress.log(cfg, run, event="off")
+        return print(f"{run}: off")
+    if argv[0] == "limit":
+        amount = re.fullmatch(r"(\d+(?:\.\d+)?)M?", argv[2])
+        if not amount or float(amount[1]) <= 0:
+            sys.exit("mandate: the limit is the new total in millions, like 40M")
+        progress.log(cfg, run, event="limit", mtok=float(amount[1]))
+        return print(f"{run}: limit {float(amount[1]):g}M")
+    if argv[0] == "next":
+        return print(following(cfg, standing(cfg, run))[1])
+    return accept(cfg, run) if argv[0] == "accept" else watch(cfg, run)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
