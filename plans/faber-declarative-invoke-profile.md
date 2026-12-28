@@ -51,14 +51,8 @@ templates:
 
 **Two built-in presets** (encode known-good dialects so configs stay terse):
 
-- **`claude`** (default, reproduces today exactly):
-  `subcommand: []`, `prompt_flag: -p`, `skill_mode: prefix`,
-  `prompt_template: "/{skill}\n\n{body}{extra}"`,
-  `fixed_flags: [--permission-mode, bypassPermissions]`, `effort_flag: --effort`, `budget_flag: --max-budget-usd`.
-  (`{extra}` expands to `"\n\nADDITIONAL INSTRUCTION: " + FABER_EXTRA_INSTRUCTION` or empty — preserve the current trailer verbatim.)
-- **`goose`** (first new consumer — **flag values TBD against `goose run --help` at impl time**, see Open items):
-  `subcommand: [run]`, `prompt_flag: -t`, `skill_mode: flag`, `skill_flag: --recipe`,
-  `prompt_template: "{body}{extra}"`, `fixed_flags: []`, drop `--permission-mode` (use `GOOSE_MODE=auto` via template env), `budget_flag: --budget` (native hard cap — a metering win), `effort_flag:` → model/reasoning config (likely env, not a flag).
+- **`claude`** (default, reproduces today exactly): `subcommand: []`, `prompt_flag: -p`, `skill_mode: prefix`, `prompt_template: "/{skill}\n\n{body}{extra}"`, `fixed_flags: [--permission-mode, bypassPermissions]`, `effort_flag: --effort`, `budget_flag: --max-budget-usd`. (`{extra}` expands to `"\n\nADDITIONAL INSTRUCTION: " + FABER_EXTRA_INSTRUCTION` or empty — preserve the current trailer verbatim.)
+- **`goose`** (first new consumer — **flag values TBD against `goose run --help` at impl time**, see Open items): `subcommand: [run]`, `prompt_flag: -t`, `skill_mode: flag`, `skill_flag: --recipe`, `prompt_template: "{body}{extra}"`, `fixed_flags: []`, drop `--permission-mode` (use `GOOSE_MODE=auto` via template env), `budget_flag: --budget` (native hard cap — a metering win), `effort_flag:` → model/reasoning config (likely env, not a flag).
 
 ## Implementation (file by file)
 

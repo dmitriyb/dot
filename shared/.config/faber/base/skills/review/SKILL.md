@@ -16,16 +16,10 @@ CONTEXT.md gives you the bead, its spec leaves and the **mode**; `pr.json` holds
 
 `threads` is one verdict for **every** thread in `CONTEXT.md`'s unresolved list:
 
-- **`settled`** — the objection now holds, whether the fixer changed the code or
-  convinced you it never needed changing. The box resolves it.
+- **`settled`** — the objection now holds, whether the fixer changed the code or convinced you it never needed changing. The box resolves it.
 - **`open`** — you still stand behind it. It stays live.
 
-An id you omit defaults to `open`, so silence is not neutral — it is a decision,
-and the box logs that you left it to the default. An unresolved thread is
-re-served to the next fixer as live work that it is required to answer, so a
-thread you are satisfied with but left open becomes a reply you read again next
-round, and again after that. That is how a review loop spends five iterations
-restating itself.
+An id you omit defaults to `open`, so silence is not neutral — it is a decision, and the box logs that you left it to the default. An unresolved thread is re-served to the next fixer as live work that it is required to answer, so a thread you are satisfied with but left open becomes a reply you read again next round, and again after that. That is how a review loop spends five iterations restating itself.
 
 ## Comment format
 
