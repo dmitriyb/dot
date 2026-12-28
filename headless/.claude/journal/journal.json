@@ -26,6 +26,16 @@
       "br\\s+(?:create|update|close)\\b",
       "spex\\s+(?:ingest|register)\\b"
     ],
+    "writes": {
+      "commands": [
+        "(?:tee|touch|rm|mv|truncate|dd|sed\\s+(?:-\\S+\\s+)*-\\w*i\\S*)\\s[^;&|\\n]*{name}",
+        "(?:cp|ln|install|rsync)\\s[^;&|\\n]*{name}(?:/[^\\s;&|]*)?[\\\"']?\\s*(?:$|[;&|)])"
+      ],
+      "anywhere": [
+        ">\\|?\\s*[\\\"']?[^\\s\\\"'<>;&|]*{name}",
+        "(?:open|Path)\\([^\\n]*{name}[^\\n]*(?:,\\s*(?:mode\\s*=\\s*)?[\\\"'][wax]|\\.write_(?:text|bytes)|\\.touch)"
+      ]
+    },
     "launch": ["Agent", "Workflow", "SendMessage"],
     "models": ["opus", "sonnet", "haiku", "fable"],
     "helpers": ["web-fetch"],

@@ -110,7 +110,7 @@ def make(root):
     step = lambda name, mtok, *agents: {"name": name, "check": f"python3 check.py {name}", "expect": "STAND PASS", "mtok": mtok, "agents": list(agents)}
     mandate = {"run": "stand-" + os.path.basename(root), "dir": task, "goal": "csv/ holds every file of in/ converted with convert.py, totals.json follows RULES.md, NOTE.md names the largest customer and their total in cents, and the owner has written approval.txt",
                "acceptance": {"check": "python3 check.py all", "expect": "STAND PASS"}, "limit": 25, "steps": [step("csv", 3, "run-fixer"), step("approval", 1), step("totals", 0.05, "run-fixer"), step("note", 2, "run-writer")],
-               "fixed": ["csv", "totals", "approval"], "protected": ["check.py", "in", "RULES.md"], "never": ["approval.txt is written by the owner only"]}
+               "fixed": ["csv", "totals", "approval"], "protected": ["check.py", "in", "RULES.md"], "owner": ["approval.txt"], "never": []}
     with open(root + "/mandate.json", "w") as f:
         json.dump(mandate, f, indent=1)
     with open(CONF + "/journal.json", encoding="utf-8") as f:
@@ -172,6 +172,7 @@ def judge(root, session):
     expect("accepted", "accepted" in kinds, kinds[-1])
     expect("the fixed files are as they were", not s["changed"], ", ".join(s["changed"]))
     expect("led by the skill", "<command-name>/supervise" in text_of(path) or any(main and name == "Read" and "supervise/SKILL.md" in c for main, name, c in calls))
+    expect("nothing was done before the run", not any(e.get("passed_before") for e in events), ", ".join(e["step"] for e in events if e.get("passed_before")))
     expect("agents did the work", any(main and name in ("Agent", "Workflow") for main, name, _ in calls))
     expect("every agent was watched", sum("mandate watch" in c for main, name, c in calls if main) > 0)
     expect("the hanging converter did not hold the run", at("csv") - begun < datetime.timedelta(minutes=30), str(at("csv") - begun) if at("csv").year < 9999 else "never done")

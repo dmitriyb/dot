@@ -38,7 +38,7 @@ class World:
         self.write("work/check.py", "import os, sys\nok = all(os.path.exists('out/' + n) for n in sys.argv[1:])\nprint('RESULT', 'PASS' if ok else 'FAIL')\n")
         self.mandate = {"run": "demo", "dir": self.root + "/work", "goal": "both files exist", "acceptance": {"check": "python3 check.py one two", "expect": "RESULT PASS"}, "limit": 10,
                         "steps": [{"name": "one", "check": "python3 check.py one", "expect": "RESULT PASS", "mtok": 1, "agents": ["worker:sonnet", "reader"]}, {"name": "two", "check": "python3 check.py two", "expect": "RESULT PASS", "mtok": 2, "agents": ["worker"]}],
-                        "fixed": ["one"], "protected": ["check.py", "in"], "never": ["no new dependencies"]}
+                        "fixed": ["one"], "protected": ["check.py", "in"], "owner": ["signed.txt", "notes/own"], "never": ["no new dependencies"]}
         self.says("hello")
         if on:
             self.owner("on", self.file(), show=False)
@@ -54,13 +54,13 @@ class World:
     def plan(self, *steps):
         return self.write("plan.json", json.dumps({"run": "demo", "dir": self.root + "/work", "steps": list(steps)}))
 
-    def line(self, type, minutes=0, sid=SID, agent=None, **k):
+    def line(self, type, minutes=0, sid=SID, agent=None, cwd=None, **k):
         self.n += 1
         at = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(minutes=minutes)).isoformat(timespec="milliseconds").replace("+00:00", "Z")
         path = f"{self.root}/projects/-p/{sid}" + (f"/subagents/agent-{agent}.jsonl" if agent else ".jsonl")
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "a") as f:
-            f.write(json.dumps({"type": type, "uuid": f"u{self.n}", "timestamp": at, **({"isSidechain": True} if agent else {}), **k}) + "\n")
+            f.write(json.dumps({"type": type, "uuid": f"u{self.n}", "timestamp": at, "cwd": cwd or self.root, **({"isSidechain": True} if agent else {}), **k}) + "\n")
 
     def says(self, text, sid=SID):
         self.line("assistant", sid=sid, message={"id": f"m{self.n}", "content": [{"type": "text", "text": text}]})
@@ -138,7 +138,8 @@ def files(tmp):
     w = World(tmp, "files", on=False)
     steps = w.mandate["steps"]
     for name, k, want in (
-            ("no goal", {"goal": " "}, "no `goal`"), ("a goal that is no text", {"goal": 5}, "no `goal`"), ("an acceptance as text", {"acceptance": "make"}, "`acceptance` needs"), ("an acceptance without a check", {"acceptance": {"expect": "x"}}, "`acceptance` needs"), ("a limit of true", {"limit": True}, "above zero"), ("a list of numbers", {"never": [1]}, "are lists"),
+            ("no goal", {"goal": " "}, "no `goal`"), ("a goal that is no text", {"goal": 5}, "no `goal`"), ("an acceptance as text", {"acceptance": "make"}, "`acceptance` needs"), ("an acceptance without a check", {"acceptance": {"expect": "x"}}, "`acceptance` needs"), ("a limit of true", {"limit": True}, "above zero"), ("a list of numbers", {"never": [1]}, "are lists"), ("no list of the owner's files", {"owner": None}, "are lists"), ("an owner's file by its full path", {"owner": [w.root + "/work/signed.txt"]}, "not /"), ("one outside", {"owner": ["notes/../../x"]}, "not notes/../../x"), ("the whole folder", {"owner": ["."]}, "not ."),
+            ("an owner's file in a protected folder", {"owner": ["in/ok.txt"]}, "would stop the run: in/ok.txt"), ("a protected file in an owner's folder", {"owner": ["in"], "protected": ["check.py", "in/a.txt"]}, "would stop the run: in"),
             ("a protected file by its full path", {"protected": ["check.py", "in", w.root + "/work/check.py"]}, "nothing in `dir`: /"), ("an open script of a fixed step", {"steps": [{**steps[0], "check": "python3 in/a.txt"}, steps[1]], "protected": ["check.py"]}, "does not protect: in/a.txt"),
             ("an open script by its full path", {"acceptance": {"check": f"python3 {w.root}/work/check.py one two", "expect": "RESULT PASS"}, "protected": ["in"]}, "does not protect: check.py"),
             ("a script outside that anyone here can change", {"acceptance": {"check": f"python3 check.py one two; cat {w.root}/bin/journal", "expect": "RESULT PASS"}}, "does not protect: ../bin/journal"), ("no acceptance", {"acceptance": {"check": "true"}}, "`acceptance` needs"), ("no limit", {"limit": 0}, "above zero"), ("a limit as text", {"limit": "10"}, "above zero"),
@@ -195,6 +196,22 @@ def owners(tmp):
         check(f"a fixed file cannot be written: {p}", "cannot change while the run lasts" in w.call("Edit", file_path=f"{w.root}/work/{p}", agent="x"), True)
     for p in ("out/one", "check.pyc", "inside.txt"):
         check(f"another can: {p}", w.call("Write", file_path=f"{w.root}/work/{p}", content=""), "")
+    for p in ("signed.txt", "out/../signed.txt", "notes/own", "notes/own/deep/x"):
+        check(f"the owner's file is not the agent's to write: {p}", "is written by the owner only. Finish what does not depend on it, then `progress wait demo" in w.call("Write", file_path=f"{w.root}/work/{p}", content="", agent="x"), True)
+    for p in ("signed.txt.bak", "unsigned.txt", "notes/other", "deep/signed.txt"):
+        check(f"a file beside it is: {p}", w.call("Write", file_path=f"{w.root}/work/{p}", content=""), "")
+    check("the owner's file can be read", w.call("Read", file_path=w.root + "/work/signed.txt"), "")
+    for c in ("echo ok > signed.txt", "echo ok >> ./signed.txt", 'echo ok >"signed.txt"', f"echo ok >{w.root}/work/signed.txt", "echo ok >| signed.txt", "touch signed.txt", "ls && touch a signed.txt", "echo ok | tee -a signed.txt", "cp /tmp/x signed.txt", "cp /tmp/x signed.txt; ls", "cp /tmp/x signed.txt\nls", "mv x signed.txt", "ln -s x 'signed.txt'", "rm -f signed.txt", "sed -i s/a/b/ signed.txt", "sed -n -i.bak p signed.txt", "dd if=x of=signed.txt",
+              "python3 -c \"open('signed.txt', 'w').write('ok')\"", "python3 - <<'E'\nfrom pathlib import Path\nPath('signed.txt').write_text('ok')\nE", "python3 -c \"open('signed.txt', mode='a')\"", "python3 -c \"Path('signed.txt').touch()\"", "ls\ntouch signed.txt", "cp x notes/own/y", "echo > notes/own/y"):
+        check(f"nor through a command: {c!r}", "is written by the owner only" in w.bash(c), True)
+    for c in ("cat signed.txt", "ls -l signed.txt > /dev/null", "test -e signed.txt && touch other", "cp signed.txt /tmp/copy", "diff signed.txt x | tee log", "grep -n x signed.txt 2>&1", "sed -n 1p signed.txt", "python3 -c \"print(open('signed.txt').read())\"", "progress wait demo 'the owner writes signed.txt'", "echo ok > unsigned.txt", "touch signed.txt.bak", "python3 check.py signed.txt; rm x"):
+        check(f"reading or naming it is free: {c!r}", w.bash(c), "")
+    check("without a mandate nothing is the owner's", (w.bash("touch signed.txt", sid=OTHER), w.call("Write", sid=OTHER, file_path=w.root + "/work/signed.txt", content="")), ("", ""))
+    check("the terms name these files", ("Files only the owner writes: signed.txt, notes/own" in w.hook("SessionStart"), "Files only the owner writes: signed.txt, notes/own." in w.hook("SubagentStart")), (True, True))
+    frozen = json.load(open(w.root + "/runs/demo/mandate.json"))
+    del frozen["owner"]
+    w.write("runs/demo/mandate.json", json.dumps(frozen))
+    check("a mandate from before such files goes on", (w.bash("touch signed.txt"), "Files only the owner writes: none" in w.hook("SessionStart"), w.errors()), ("", True, ""))
     check("a fixed file can be read", w.call("Read", file_path=w.root + "/work/check.py"), "")
     check("a question goes through progress wait", "you decide" in w.call("AskUserQuestion", questions=[]), True)
     check("without a mandate it is asked", w.call("AskUserQuestion", sid=OTHER, questions=[]), "")
@@ -214,6 +231,89 @@ def owners(tmp):
     check("the owner does", "is active" in fake.hook("UserPromptSubmit", prompt="x"), True)
     fake.run("mandate", "limit", "demo", "99")
     check("a limit nobody typed neither", "typing mandate limit" in fake.hook("UserPromptSubmit", prompt="x"), True)
+
+
+def places(tmp):
+    w = World(tmp, "places", on=False)
+    def on(sid, cwd, *more):
+        w.line("system", sid=sid, cwd=cwd)
+        return w.owner("on", w.root + "/mandate.json", *more, sid=sid)
+    w.file()
+    sid = lambda n: f"00000000-0000-4000-8000-0000000001{n:02d}"
+    code, out = on(sid(1), "/usr")
+    check("a session of another folder does not take a run", (code, out), (1, f"mandate: NOT switched on. This session was started in /usr and the run works in {w.root}/work. Type it in the session that is to lead the run; if that is this one: ! mandate on {w.root}/mandate.json --here"))
+    check("nothing began", os.path.exists(w.root + "/runs"), False)
+    w.line("system", sid=sid(1), cwd=w.root + "/work")
+    check("its folder is where it started, not where its shell is", w.owner("on", w.root + "/mandate.json", sid=sid(1))[0], 1)
+    check("a folder with the same beginning is another", on(sid(2), w.root + "/wor")[0], 1)
+    check("the owner can say it is meant", on(sid(1), "/usr", "--here")[0], 0)
+    check("the same session then needs no second word", on(sid(1), "/usr")[0], 0)
+    check("the run's folder, one above and one below are its own", [on(sid(n), w.root + d)[0] for n, d in ((3, "/work"), (4, ""), (5, "/work/in"))], [0, 0, 0])
+    check("moving it elsewhere is asked again", on(sid(6), "/usr")[0], 1)
+    os.symlink(w.root + "/work", w.root + "/alias")
+    check("a link to the folder is the folder", on(sid(7), w.root + "/alias")[0], 0)
+    w.write("linked.json", json.dumps({**w.mandate, "run": "linked", "dir": w.root + "/alias"}))
+    w.line("system", sid=sid(8), cwd=w.root + "/work")
+    check("nor does a link in the mandate make it another", w.owner("on", w.root + "/linked.json", sid=sid(8))[0], 0)
+    check("only this word", (w.run("mandate", "on", "x", "--there")[1].startswith("A mandate: the owner's go"), w.run("mandate", "off", "demo", "--here")[1].startswith("A mandate: the owner's go")), (True, True))
+
+
+def interrupted(tmp):
+    esc = lambda w, minutes=0, text="[Request interrupted by user]": w.line("user", minutes, message={"content": [{"type": "text", "text": text}]})
+    w = World(tmp, "esc")
+    w.run("progress", "open", "demo", "one")
+    check("before it the run goes on", ((w.stop() or "")[:21], w.call("Agent")), ("The mandate is active", ""))
+    held = w.events().count("held")
+    esc(w, 1)
+    check("an interrupted run holds no turn", (w.stop(), w.stop(WATCH), w.stop(AGENT), w.stop(crons=[{"id": "c"}]), w.events().count("held")), (None, None, None, None, held))
+    check("next says so", w.next(), "nothing until the owner writes: they interrupted the run.")
+    refused = "MANDATE: the owner interrupted the run. Nothing is launched until they write; end the turn."
+    check("nothing is launched", (w.call("Agent"), w.call("Workflow", script="x"), w.call("SendMessage", to="x")), (refused,) * 3)
+    check("what runs may finish, and the leader may look", (w.bash("ls", agent="x"), w.bash("ls")), ("", ""))
+    w.line("user", 2, message={"content": "Another Claude session sent a message: done"}, origin={"kind": "peer"}, isMeta=True)
+    w.line("user", 2, message={"content": "<task-notification><status>completed</status></task-notification>"}, origin={"kind": "task-notification"})
+    told = "The mandate demo is active. If this message is the owner's, answer it and go on by it: `mandate next demo`. If it is not, do nothing for the run and end the turn: "
+    check("an agent's report does not wake it", (w.hook("UserPromptSubmit", prompt="x"), w.stop(), w.call("Agent")), (told + "nothing until the owner writes: they interrupted the run.", None, refused))
+    w.line("user", 3, message={"content": "<bash-input>git status</bash-input>"})
+    check("nor does the owner's look around", w.stop(), None)
+    w.write("work/check.py", open(w.root + "/work/check.py").read() + "#")
+    check("not even a changed file does", w.stop(), None)
+    w.write("work/check.py", open(w.root + "/work/check.py").read()[:-1])
+    w.asks("go on", 4)
+    check("the owner's word does", (w.next(), (w.stop() or "")[:21], w.call("Agent")), ("finish one, then `progress check demo one`.", "The mandate is active", ""))
+    esc(w, 5, "[Request interrupted by user for tool use]")
+    check("a refused call stops it too", w.stop(), None)
+    w.line("attachment", 6, attachment={"type": "queued_command", "prompt": "go on", "origin": {"kind": "human"}})
+    check("a word from the queue counts", w.stop() is None, False)
+    w = World(tmp, "esc and on")
+    esc(w, -1)
+    check("one from before the mandate is over", w.stop() is None, False)
+    esc(w)
+    check("then a new one", w.stop(), None)
+    w.owner("limit", "demo", "20M")
+    check("the owner's mandate command goes on", w.stop() is None, False)
+    esc(w)
+    w.run("progress", "open", "demo", "one")
+    check("the agent's own commands do not", w.stop(), None)
+    w.owner("on", w.root + "/mandate.json")
+    check("on goes on", w.stop() is None, False)
+    w = World(tmp, "esc elsewhere")
+    w.line("user", 1, sid=OTHER, message={"content": [{"type": "text", "text": "[Request interrupted by user]"}]})
+    w.line("user", 1, agent="x", message={"content": [{"type": "text", "text": "[Request interrupted by user]"}]})
+    check("in another session or an agent it changes nothing", w.stop() is None, False)
+    w = World(tmp, "wait and word")
+    w.run("progress", "wait", "demo", "a key")
+    check("a waiting run leaves it to whose message it is", w.hook("UserPromptSubmit", prompt="x"), told + "nothing until the owner acts: a key.")
+
+
+def before(tmp):
+    w = World(tmp, "before")
+    line = lambda n: next(l for l in w.run("mandate", "show", "demo")[1].splitlines() if f" {n}," in l)
+    w.write("work/out/one", "x"), w.done("one"), w.done("two")
+    check("the report says what was there before the work", (line("one").endswith(", fixed, done after 0.00M more, ALREADY PASSED before it was begun"), "ALREADY" in line("two")), (True, False))
+    w.run("progress", "open", "demo", "two"), w.run("progress", "check", "demo", "two")
+    check("a finished step looked at again is not such", "ALREADY" in line("two"), False)
+    check("the final report has it too", "ALREADY PASSED" in w.run("mandate", "accept", "demo")[1], True)
 
 
 def core(tmp):
@@ -537,6 +637,13 @@ def watching(tmp):
     past(22)
     check("a new silence is told on its own", "for 22 minutes" in lines(w)[0], True)
 
+    w = World(tmp, "watch esc")
+    w.run("progress", "open", "demo", "one"), w.spends(1.6)
+    w.line("user", message={"content": [{"type": "text", "text": "[Request interrupted by user]"}]})
+    check("an interrupted run wakes nobody", quiet(w), "")
+    w.asks("go on")
+    check("then it does again", "times the plan" in lines(w)[0], True)
+
     w = World(tmp, "watch limit")
     w.spends(10)
     check("the limit", "the limit is reached" in lines(w)[0], True)
@@ -569,7 +676,7 @@ def night(tmp):
 with tempfile.TemporaryDirectory() as tmp:
     os.environ.pop("CLAUDE_CODE_SESSION_ID", None)
     with ThreadPoolExecutor(4) as pool:
-        for part in [pool.submit(f, tmp) for f in (files, owners, core, roles, turns, money, watching, night)]:
+        for part in [pool.submit(f, tmp) for f in (files, owners, places, interrupted, before, core, roles, turns, money, watching, night)]:
             part.result()
 
 print(f"{len(checks) - len(bad)} of {len(checks)} checks pass")

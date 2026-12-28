@@ -24,7 +24,7 @@ Read what the goal rests on first: the repository, earlier runs of the same kind
   - A general kind, such as `general-purpose` or `Explore`, only where the work needs its tools.
 - **Order**: first a small sample with a known answer through the whole path, then the volume. An error found on the sample costs one step, on the volume the run.
 - **Cost** of a step includes this session's own turns. Take it from a similar run in the transcripts, name that run to the owner, and say when it is a guess.
-- **Fixed** are the steps the owner cares how they are checked. **Protected** are the acceptance, the inputs and everything a fixed check runs.
+- **Fixed** are the steps the owner cares how they are checked. **Protected** are the acceptance, the inputs and everything a fixed check runs. **Owner** are the files only they write, such as an approval; hooks refuse the usual ways to write them. What stands in `never` is only text to the session, no hook holds it: say so to the owner.
 - **Limit**: the sum of the steps with a margin the owner chooses.
 
 `mandate try <file>` until it says ready. Then show the owner in one screen: the goal, how it is accepted, the steps with their costs, the limit, what is forbidden, what only they can do and when it will be needed. They switch it on with the line `try` printed. Nothing of the run starts before that, and it starts at once then: the output of their command comes to you as a message.
@@ -40,7 +40,7 @@ Repeat what `mandate next <run>` says until it is accepted. It is derived from t
 - **An agent's report is not a result.** Run `progress check` yourself. Read the result itself, not only its verdict, on the first step of each kind.
 - **After a FAIL** find the cause in the output before anything is changed. An error found once is looked for in everything already made by the same method.
 - **Over the pace** see what the tokens went to before going on: a wrong price is corrected, a wrong method is changed. Both with their reason in `progress start <file> "<why>"`.
-- **The owner writes**: answer first, short, then go on in the same turn. A correction of theirs changes the plan now, with their words as the reason.
+- **The owner writes**: answer first, short, then go on in the same turn. A correction of theirs changes the plan now, with their words as the reason. After they interrupt the run it stands until they write, whatever an agent reports meanwhile.
 - **Only the owner can go on**: do everything that does not depend on it, stop the watch, `progress wait <run> "<what>"`, one message with exactly what is needed, and stop.
 
 What is measured again after a change is only what the change touched.

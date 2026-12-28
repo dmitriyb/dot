@@ -7,6 +7,7 @@ Folder: {dir}
 Accepted only when `mandate accept {run}` prints ACCEPTED.
 Fixed steps, whose checks cannot change: {fixed}
 Files that cannot change: {protected}
+Files only the owner writes: {owner}
 Limit: {limit}M tokens, {spent}M spent.
 {never}
 - A question from the owner gets its answer first, and the work then goes on in the same turn.

@@ -2,7 +2,7 @@
 """A mandate: the owner's go for one run, given once, with a core that scripts hold. The session that has it leads the run; its subagents work.
 
 The owner, typed after `!` in the session that leads:
-mandate on <file>            switch it on here; also moves a run to this session
+mandate on <file> [--here]   switch it on here; also moves a run to this session; --here for a run outside the session's folder
 mandate off <run>            withdraw it
 mandate limit <run> <M>      a new total, in millions of tokens
 The agent:
@@ -13,7 +13,8 @@ mandate watch <run>          runs in the background and ends with one line when 
 mandate show [<run>]         goal, steps, spend, changes of plan
 mandate hook                 for the hooks; what it cannot decide it refuses to launch
 File: {"run", "dir", "goal", "acceptance": {"check", "expect"}, "limit": M tokens, "steps": [{"name", "check", "expect", "mtok", "agents"}],
-"fixed": [step names], "protected": [files or folders in dir that cannot change], "never": [what is forbidden besides the usual]}"""
+"fixed": [step names], "protected": [files or folders in dir that cannot change],
+"owner": [files or folders in dir that only the owner writes], "never": [what is forbidden besides the usual]}"""
 import collections, datetime, glob, hashlib, importlib.machinery, importlib.util, json, os, re, sys, time
 
 sys.dont_write_bytecode = True
@@ -71,14 +72,20 @@ def problems(cfg, m):
     planned = sum(s["mtok"] for s in m["steps"])
     if planned > m["limit"]:
         return f"the steps are planned at {planned:g}M, over the limit of {m['limit']:g}M"
-    if any(not isinstance(m.get(k), list) or not all(isinstance(v, str) for v in m[k]) for k in ("fixed", "protected", "never")):
-        return "`fixed`, `protected` and `never` are lists of texts, empty if there is nothing"
+    if any(not isinstance(m.get(k), list) or not all(isinstance(v, str) for v in m[k]) for k in ("fixed", "protected", "owner", "never")):
+        return "`fixed`, `protected`, `owner` and `never` are lists of texts, empty if there is nothing"
     unknown = [n for n in m["fixed"] if n not in [s["name"] for s in m["steps"]]]
     if unknown:
         return "`fixed` names no step: " + ", ".join(unknown)
     missing = [n for n, h in fingerprint(m["dir"], m["protected"]).items() if not h or os.path.isabs(n) or n.startswith("..")]
     if missing:
         return "`protected` names nothing in `dir`: " + ", ".join(missing)
+    astray = [n for n in m["owner"] if os.path.isabs(n) or covered(os.path.normpath(n), ["..", "."])]
+    if astray:
+        return "`owner` names files by their path inside `dir`, not " + ", ".join(astray)
+    both = [n for n in m["owner"] if covered(os.path.normpath(n), m["protected"]) or any(covered(os.path.normpath(p), [n]) for p in m["protected"])]
+    if both:
+        return "`protected` holds what the owner is to write, and their change would stop the run: " + ", ".join(both)
     checks = [acceptance["check"]] + [s["check"] for s in m["steps"] if s["name"] in m["fixed"]]
     loose = [n for n in named(m["dir"], checks, os.path.isfile) if not covered(n, m["protected"]) and (not n.startswith("..") or os.access(os.path.join(m["dir"], n), os.W_OK))]
     return f"a check runs files the mandate does not protect: {', '.join(loose)}" if loose else ""
@@ -109,6 +116,12 @@ def of_session(cfg, session):
 
 def transcript(cfg, session):
     return next(iter(glob.glob(os.path.join(cfg["transcripts"], "*", session + ".jsonl"))), None)
+
+
+def home(cfg, session):
+    """The folder the session was started in; its shell may have moved since."""
+    path = transcript(cfg, session)
+    return next((d["cwd"] for _, d in journal.lines(path, 0) if d.get("cwd")), os.getcwd()) if path else os.getcwd()
 
 
 def typed(cfg, session):
@@ -202,27 +215,40 @@ def standing(cfg, run):
     waits = [e for e in events if e["event"] == "waiting for the owner"]
     since = waits[-1]["at"] if waits else None
     lead = [e["session"] for e in events if e["event"] == "activated"][-1]
-    back = bool(since) and any(e["at"] and journal.moment(e["at"]) > journal.moment(since) for e in owner_events(cfg, lead))
+    back = bool(since) and any(journal.moment(e["at"]) > journal.moment(since) for e in owner_events(cfg, lead))
     changes = max([i for i, e in enumerate(events) if e["event"] == "plan changed"], default=-1)
     tries = collections.Counter(e["step"] for e in events[changes + 1:] if e["event"] == "failed")
     limit, spent = limits[-1], sum(rows.values()) / 1e6
     return {"mandate": m, "plan": plan, "events": events, "states": states, "current": current, "spent": spent, "limit": limit, "slice": slice_, "planned": planned,
-            "pace": slice_ / planned if planned else 0, "waiting": waits[-1].get("what", "") if waits and not back else None, "tries": tries, "lead": lead, "begun": begun, "after": after, "dear": dear,
+            "pace": slice_ / planned if planned else 0, "waiting": waits[-1].get("what", "") if waits and not back else None, "tries": tries, "lead": lead, "paused": paused(cfg, lead, events), "begun": begun, "after": after, "dear": dear,
             "changed": [n for n, h in fingerprint(m["dir"], m["protected"]).items() if h != m["hashes"][n]]}
 
 
-def owner_events(cfg, session):
+def owner_events(cfg, session, kinds=("owner",)):
     path = transcript(cfg, session)
     if not path:
         return []
     journal.build(path, cfg)
-    return [e for e in journal.stored(journal.journal_path(path, cfg)) if e["kind"] == "owner"]
+    return [e for e in journal.stored(journal.journal_path(path, cfg)) if e["kind"] in kinds and e["at"]]
+
+
+def paused(cfg, session, events):
+    """Whether the owner interrupted the session and has not written since. A command after `!` is a look around, unless it is a mandate's."""
+    last = {}
+    for e in owner_events(cfg, session, ("owner", "interrupt")):
+        if e.get("via") != "shell":
+            last[e["kind"]] = journal.moment(e["at"])
+    back = [last["owner"]] if "owner" in last else []
+    back += [journal.moment(e["at"]) for e in events if e["event"] in SPOKEN]
+    return "interrupt" in last and last["interrupt"] > max(back)
 
 
 def following(cfg, s):
     """(kind, text) of the one next action."""
     run, set_ = s["mandate"]["run"], cfg["mandate"]
     failed = [n for n in s["current"] if s["states"][n] == "failed"]
+    if s["paused"]:
+        return "paused", "nothing until the owner writes: they interrupted the run."
     if s["changed"]:
         return "changed", f"these files are fixed by the mandate and were changed: {', '.join(s['changed'])}. Restore them exactly; nothing is accepted before that."
     if s["waiting"] is not None:
@@ -254,7 +280,11 @@ def report(s):
     """What the final report must hold, from the records and not from memory."""
     m, ev = s["mandate"], s["events"]
     lines = [f"{m['run']}: {m['goal']}", f"spent {s['spent']:.1f}M of {s['limit']:g}M, planned {sum(x['mtok'] for x in s['plan']['steps']):g}M"]
-    lines += [f"  {s['states'][x['name']] or 'not begun':10} {x['name']}, planned {x['mtok']:g}M, by {' or '.join(x['agents']) or 'the session'}" + (", fixed" if x["name"] in m["fixed"] else "") + (f", done after {s['after'][x['name']]:.2f}M more" if s["states"][x["name"]] == "done" else "") for x in s["plan"]["steps"]]
+    first = {}
+    for e in ev:
+        if e["event"] == "open":
+            first.setdefault(e["step"], e.get("passed_before"))
+    lines += [f"  {s['states'][x['name']] or 'not begun':10} {x['name']}, planned {x['mtok']:g}M, by {' or '.join(x['agents']) or 'the session'}" + (", fixed" if x["name"] in m["fixed"] else "") + (f", done after {s['after'][x['name']]:.2f}M more" if s["states"][x["name"]] == "done" else "") + (", ALREADY PASSED before it was begun" if first.get(x["name"]) else "") for x in s["plan"]["steps"]]
     for e in ev:
         if e["event"] == "plan changed":
             lines.append(f"changed {minute(e['at']).replace('T', ' ')}: {', '.join(sorted({*e['changed'], *e.get('costs', {}), *e.get('agents', {})})) or 'order'}: {e.get('why', '')}")
@@ -266,7 +296,7 @@ def report(s):
 def words(cfg, name, s):
     m = s["mandate"]
     with open(os.path.join(os.path.dirname(os.path.realpath(journal.CONFIG)), name), encoding="utf-8") as f:
-        return f.read().format(run=m["run"], goal=m["goal"], dir=m["dir"], fixed=", ".join(m["fixed"]) or "none", protected=", ".join(m["protected"]) or "none", limit=f"{s['limit']:g}", spent=f"{s['spent']:.1f}",
+        return f.read().format(run=m["run"], goal=m["goal"], dir=m["dir"], fixed=", ".join(m["fixed"]) or "none", protected=", ".join(m["protected"]) or "none", owner=", ".join(m.get("owner", [])) or "none", limit=f"{s['limit']:g}", spent=f"{s['spent']:.1f}",
                                never="Forbidden besides: " + "; ".join(m["never"]) if m["never"] else "", next=following(cfg, s)[1])
 
 
@@ -307,6 +337,12 @@ def launched(tool, inp):
     return [(k, "") for k in named] if named or "agentType" in script or "agent(" not in script else [("workflow-subagent", "")]
 
 
+def writes(cfg, command, name):
+    """Whether a command writes the file, as far as its text shows: a guard against a helpful hand, not a wall."""
+    name, forms = r"(?<![\w.-])" + re.escape(os.path.basename(os.path.normpath(name))) + r"(?![\w.-])", cfg["mandate"]["writes"]
+    return any(re.search(p.replace("{name}", name), command, re.M) for p in [COMMAND + f"(?:{c})" for c in forms["commands"]] + forms["anywhere"])
+
+
 def refusal(cfg, d):
     """Why this tool call may not run, or nothing."""
     tool, inp, set_ = d["tool_name"], d.get("tool_input") or {}, cfg["mandate"]
@@ -326,11 +362,17 @@ def refusal(cfg, d):
     if never:
         return f"a mandate never covers `{never[1].strip()}`. Finish what does not depend on it, then `progress wait {run} \"<what the owner has to do>\"`."
     m = progress.load(os.path.join(folder(cfg, run), "mandate.json"))
-    if path and covered(os.path.relpath(os.path.realpath(path), os.path.realpath(m["dir"])), m["protected"]):
+    inside = os.path.relpath(os.path.realpath(path), os.path.realpath(m["dir"])) if path else ""
+    theirs = next((n for n in m.get("owner", []) if inside and covered(inside, [n]) or writes(cfg, command, n)), None)
+    if theirs:
+        return f"{theirs} is written by the owner only. Finish what does not depend on it, then `progress wait {run} \"<what the owner has to write>\"`."
+    if path and covered(inside, m["protected"]):
         return f"the mandate fixes {os.path.basename(path)}; it cannot change while the run lasts."
     if tool in set_["asks"]:
         return f"under a mandate you decide what it leaves open and record it. What only the owner can do goes into `progress wait {run} \"<what>\"`."
     state, worker = judged(cfg, run), d.get("agent_id")
+    if tool in set_["launch"] and not worker and paused(cfg, d["session_id"], progress.history(cfg, run)):
+        return "the owner interrupted the run. Nothing is launched until they write; end the turn."
     if state["kind"] == "limit" and tool not in set_["agent_end" if worker else "past_limit"] and not (not worker and re.fullmatch(r"\s*(?:progress|mandate)\s[^;&|`$<>\n]*", command)):
         return ("the run's token limit is reached. End now and report what is done." if worker else state["text"])
     if state["kind"] == "stop" and (tool not in set_["agent_end"] if worker else tool in set_["launch"]):
@@ -347,11 +389,13 @@ def refusal(cfg, d):
 
 
 def hold(cfg, d, run, s):
-    """Why the turn may not end, or nothing. It ends when work is running under a watch, when only the owner can go on, or when holding it several times in a row changed nothing."""
+    """Why the turn may not end, or nothing. It ends when the owner interrupted it, when work is running under a watch, when only the owner can go on, or when holding it several times in a row changed nothing."""
     kind, text = following(cfg, s)
     tasks = d.get("background_tasks") or []
     watch = [t for t in tasks if re.search(COMMAND + r"mandate[\"']?\s+watch\b", t.get("command") or "")]
     work, wakes = [t for t in tasks if t not in watch], d.get("session_crons") or []
+    if kind == "paused":
+        return ""
     if kind == "wait":
         why = "Only the owner can move the run on, so nothing may wake this session meanwhile: stop the watch and delete the scheduled prompts." if watch or wakes else ""
     elif kind == "changed":
@@ -395,18 +439,25 @@ def hook(cfg, d):
     elif event == "SessionStart":
         text = words(cfg, "mandate.md", s)
     else:
-        text = f"The mandate {run} is active. A question from the owner gets its answer first, then the work goes on. Next: {following(cfg, s)[1]}"
+        kind, then = following(cfg, s)
+        text = f"The mandate {run} is active. A question from the owner gets its answer first, then the work goes on. Next: {then}"
+        if kind in ("wait", "paused"):
+            text = f"The mandate {run} is active. If this message is the owner's, answer it and go on by it: `mandate next {run}`. If it is not, do nothing for the run and end the turn: {then}"
     print(json.dumps({"hookSpecificOutput": {"hookEventName": event, "additionalContext": text}}, ensure_ascii=False))
     return 0
 
 
-def turn_on(cfg, path):
+def turn_on(cfg, path, here=False):
     session = os.environ.get("CLAUDE_CODE_SESSION_ID") or sys.exit("mandate: type it after `!` in the session that is to lead the run")
     m = progress.load(path) or sys.exit(f"mandate: no file {path}")
     trouble = problems(cfg, m)
     other = of_session(cfg, session)
     if trouble or other and other != m["run"]:
         sys.exit("mandate: " + (trouble or f"this session already leads {other}"))
+    own, work = os.path.realpath(home(cfg, session)), os.path.realpath(m["dir"])
+    led = any(e["event"] == "activated" and e["session"] == session for e in progress.history(cfg, m["run"]))
+    if not here and not led and not covered(work, [own]) and not covered(own, [work]):
+        sys.exit(f"mandate: NOT switched on. This session was started in {own} and the run works in {work}. Type it in the session that is to lead the run; if that is this one: ! mandate on {path} --here")
     frozen, old = os.path.join(folder(cfg, m["run"]), "mandate.json"), None
     if os.path.exists(frozen):
         old = progress.load(frozen)
@@ -442,6 +493,8 @@ def accept(cfg, run):
 
 def alarm(cfg, s, now):
     """One line the first time something needs a look, nothing when it was already told."""
+    if s["paused"]:
+        return None
     told = [(e.get("about"), e.get("level", 0)) for e in s["events"] if e["event"] == "alarm"]
     kind, text = following(cfg, s)
     if kind in ("changed", "limit") and (kind, 0) not in told[-1:]:
@@ -476,7 +529,7 @@ def watch(cfg, run):
 def main(argv):
     with open(journal.CONFIG, encoding="utf-8") as f:
         cfg = json.load(f)
-    want = {"on": 2, "off": 2, "limit": 3, "try": 2, "next": 2, "accept": 2, "watch": 2, "show": len(argv) if len(argv) < 3 else 0, "hook": 1}
+    want = {"on": 3 if argv[2:] == ["--here"] else 2, "off": 2, "limit": 3, "try": 2, "next": 2, "accept": 2, "watch": 2, "show": len(argv) if len(argv) < 3 else 0, "hook": 1}
     if not argv or len(argv) != want.get(argv[0]):
         sys.exit(__doc__)
     if argv[0] == "hook" and "mandate" not in cfg:
@@ -505,7 +558,7 @@ def main(argv):
         print(out + ("\n" if out else "") + (f"mandate: {trouble}" if trouble else f"{m['run']}: ready. The owner switches it on with: ! mandate on {os.path.abspath(argv[1])}"))
         return int(bool(trouble))
     if argv[0] == "on":
-        return turn_on(cfg, argv[1])
+        return turn_on(cfg, argv[1], len(argv) == 3)
     if argv[0] == "show" and len(argv) == 1:
         for path in sorted(glob.glob(os.path.join(cfg["runs"], "*", "mandate.json"))):
             run = os.path.basename(os.path.dirname(path))
