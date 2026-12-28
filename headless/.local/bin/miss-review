@@ -1,0 +1,230 @@
+#!/usr/bin/env python3
+"""What the miss-review skill reads and records. Everything it prints stays on this machine: it holds the owner's words.
+
+miss-review list [--from T] [--to T] [<session or project>...]   corrections, marks, and the places the journal points at; names limit the places only
+miss-review cut <folder> [the same options]                      every place in a file of its own, for one reader each
+miss-review check <folder> <run>...                              the readers' answers, from the folders of the workflow's runs, a later answer winning; exit 1 while a place is unread
+miss-review read <session> <time>                                the conversation around one place
+miss-review read <miss>                                          the conversation kept with a miss when it was explained
+miss-review kind <name> <miss>...                                these misses are the same mistake
+miss-review fix <name> proposed|declined|on|off [<text>]         the correction of a kind; `on` from the moment it runs in sessions
+miss-review done                                                 the next list starts where this one ended
+Times are UTC. Without --from the list starts after the last review."""
+import datetime, fcntl, importlib.machinery, importlib.util, json, os, re, sys
+
+sys.dont_write_bytecode = True
+HERE = os.path.dirname(os.path.realpath(__file__))
+_spec = importlib.util.spec_from_loader("journal", importlib.machinery.SourceFileLoader("journal", os.path.join(HERE, "journal")))
+journal = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(journal)
+
+STATES = ("proposed", "declined", "on", "off")
+now = lambda: datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+short = lambda t: t[:16].replace("T", " ")
+session_of = lambda p: os.path.basename(p)[:-6]
+
+
+def record(cfg, **event):
+    os.makedirs(os.path.dirname(cfg["corrections"]), exist_ok=True)
+    with open(cfg["corrections"], "a", encoding="utf-8") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        f.write(json.dumps({"at": now(), **event}, ensure_ascii=False) + "\n")
+
+
+def marks(cfg):
+    """{id: miss} without the withdrawn ones; `made` is when the mistake was made, or marked if that is not known."""
+    kinds = {i: e["kind"] for e in journal.stored(cfg["corrections"]) if e["event"] == "kind" for i in e["misses"]}
+    return {i: {**m, "kind": kinds.get(i), "made": (m.get("where") or [0, m["at"]])[1]} for i, m in journal.misses(cfg).items() if m["state"] != "withdrawn"}
+
+
+def fixes(cfg):
+    """{kind: its correction}: the last state and text, and when it was first and last switched on."""
+    out = {}
+    for e in journal.stored(cfg["corrections"]):
+        if e["event"] == "fix":
+            old = out.get(e["kind"], {})
+            on = {"first_on": old.get("first_on") or e["at"], "last_on": e["at"]} if e["state"] == "on" else {}
+            out[e["kind"]] = {**old, **on, "state": e["state"], "at": e["at"], "text": e.get("text") or old.get("text") or ""}
+    return out
+
+
+def rate(made, owner, start, end):
+    """Marks per 100 owner messages. Both numbers are shown, because a rate over a few messages says little."""
+    inside = lambda times: sum(journal.moment(start) <= journal.moment(t) < journal.moment(end) for t in times)
+    n, of = inside(made), inside(owner)
+    return f"{100 * n / of:.1f} ({n} in {of} messages)" if of else f"{n} in 0 messages"
+
+
+def places(cfg, paths, start, end):
+    """[(group, time, session, text)] by time: every place the journal points at, and the most expensive turns. Of places close together the first group's stands for all."""
+    review, turns = cfg["review"], []
+    groups = {g: [] for g in review["look_for"]}
+    for p in paths:
+        events = journal.stored(journal.journal_path(p, cfg))
+        steps = journal.progress_events(cfg).get(session_of(p), [])
+        for at, text in journal.story(events + steps, cfg):
+            name = next((g for g, pattern in review["look_for"].items() if re.search(pattern, text)), None)
+            if name and start <= at < end:
+                groups[name].append((at, session_of(p), text))
+        turns += [(e["tokens"], e["at"], session_of(p)) for e in events if e["kind"] == "turn_end" and e.get("tokens") and start <= e["at"] < end]
+    groups["expensive turn"] = [(at, s, f"{tokens / 1e6:.1f}M tokens in the turn that ended here") for tokens, at, s in sorted(turns, reverse=True)[:review["turns"]]]
+    near = lambda a, b: a[1] == b[2] and abs((journal.moment(a[0]) - journal.moment(b[1])).total_seconds()) < 60 * review["merge_minutes"]
+    chosen = []
+    for g, rows in groups.items():
+        for row in sorted(rows):
+            if not any(near(row, c) for c in chosen):
+                chosen.append((g, *row))
+    return sorted(chosen, key=lambda c: c[1])
+
+
+def select(cfg, names, start, end):
+    """The places of the named sessions or projects, or of all, from journals brought up to date."""
+    every = journal.transcripts(cfg, [])
+    fits = lambda p, n: session_of(p).startswith(n) or n in p.split(os.sep)[-2]
+    unknown = [n for n in names if not any(fits(p, n) for p in every)]
+    if unknown:
+        sys.exit("miss-review: no session or project " + ", ".join(unknown))
+    for p in every:
+        journal.build(p, cfg)
+    return every, places(cfg, [p for p in every if not names or any(fits(p, n) for n in names)], start, end)
+
+
+def show(cfg, names, start, end):
+    every, chosen = select(cfg, names, start, end)
+    path = {session_of(p): p for p in every}
+    all_marks, corrections = marks(cfg), fixes(cfg)
+    owner = [e["at"] for p in every for e in journal.stored(journal.journal_path(p, cfg)) if e["kind"] == "owner" and e.get("at")]
+    first = min((m["made"] for m in all_marks.values() if m["by"] == "owner"), key=journal.moment, default=None)
+    print(f"From {short(start)} to {short(end)} UTC\n\nKINDS")
+    for kind in sorted({m["kind"] for m in all_marks.values() if m["kind"]}):
+        mine = {i: m for i, m in all_marks.items() if m["kind"] == kind}
+        by_owner = [m["made"] for m in mine.values() if m["by"] == "owner"]
+        print(f"{kind}: {len(by_owner)} by the owner, {len(mine) - len(by_owner)} by an agent: {' '.join(mine)}")
+        c = corrections.get(kind)
+        if c:
+            print(f"  correction {c['state']} since {short(c['at'])}: {c['text']}")
+        if c and c["state"] == "on" and first:
+            print(f"  owner's marks per 100 messages: before {rate(by_owner, owner, first, c['first_on'])}, after {rate(by_owner, owner, c['last_on'], now())}")
+    print("\nMARKS WITHOUT A KIND")
+    for i, m in all_marks.items():
+        if not m["kind"]:
+            print(f"{i} by {m['by']}, {m['state']}, {short(m['made'])} {(m.get('where') or [m['session']])[0]}: {m['text']}")
+            for k in ("quote", "cause", "affected", "check", "dispute"):
+                if m.get(k):
+                    print(f"  {k}: {m[k]}")
+    print(f"\nPLACES: {len(chosen)}, {sum(len(journal.excerpt(path[s], at, cfg)) for _, at, s, _ in chosen)} characters")
+    for g, at, s, text in chosen:
+        print(f"{short(at)} {s[:8]} {g}: {text}")
+
+
+def cut(cfg, folder, names, start, end):
+    """Every place in a file of its own for its own reader, and an index for `check`."""
+    every, chosen = select(cfg, names, start, end)
+    path = {session_of(p): p for p in every}
+    os.makedirs(folder, exist_ok=True)
+    if os.listdir(folder):
+        sys.exit("miss-review: the folder is not empty")
+    with open(os.path.join(folder, "index.jsonl"), "w", encoding="utf-8") as index:
+        for n, (g, at, s, text) in enumerate(chosen, 1):
+            index.write(json.dumps({"place": f"p{n:03d}", "session": s, "at": at, "group": g, "text": text}, ensure_ascii=False) + "\n")
+            with open(os.path.join(folder, f"p{n:03d}.md"), "w", encoding="utf-8") as f:
+                f.write(f"Why this place: {g}: {text}, {short(at)} UTC\n\n{journal.excerpt(path[s], at, cfg)}")
+    print(f"{len(chosen)} places in {folder}")
+
+
+def check(cfg, folder, *runs):
+    """The readers' answers from the workflow's own record: every place answered, every quote the assistant's."""
+    index, answers = journal.stored(os.path.join(folder, "index.jsonl")), {}
+    started = {}
+    for e in (e for run in runs for e in journal.stored(os.path.join(run, "journal.jsonl"))):
+        if e["type"] == "started":
+            started[e["agentId"]] = e.get("label")
+        elif e["type"] == "result" and isinstance(e.get("result"), dict):
+            answers[started.get(e["agentId"])] = e["result"]
+    if not index:
+        sys.exit("miss-review: no places in that folder")
+    flat = journal.flat
+    path, clean, wrong = {session_of(p): p for p in journal.transcripts(cfg, [])}, 0, []
+    for i in index:
+        a = answers.get(i["place"])
+        if a is None:
+            continue
+        clean += not a["mistakes"]
+        own = [flat(text) for _, who, text in journal.around(path[i["session"]], i["at"], cfg) if who in ("ASSISTANT", "call")] if a["mistakes"] else []
+        for m in a["mistakes"]:
+            if len(flat(m["quote"])) < cfg["miss"]["quote_chars"] or not any(flat(m["quote"]) in t for t in own):
+                wrong.append(i["place"])
+                continue
+            print(f"{i['place']} {short(i['at'])} {i['session']} {i['group']}\n  quote: {m['quote']}\n  rule: {m['rule']}\n  why: {m['why']}\n  happened: {a['happened']}")
+    missing = [i["place"] for i in index if i["place"] not in answers]
+    print(f"{len(index)} places: {len(index) - len(missing)} read, {clean} without a mistake")
+    if wrong:
+        print(f"dropped, the quote is not the assistant's: {' '.join(wrong)}")
+    if missing:
+        print(f"NOT READ: {' '.join(missing)}")
+    return int(bool(missing))
+
+
+def read(cfg, name, at):
+    paths = journal.transcripts(cfg, [name])
+    if len(paths) != 1:
+        sys.exit(f"miss-review: {name} fits {len(paths)} sessions")
+    at = at.replace(" ", "T") + ("" if re.search(r"(Z|[+-]\d\d:\d\d)$", at) else "Z")
+    try:
+        journal.moment(at)
+    except ValueError:
+        sys.exit("miss-review: the time is not like 2026-12-19T11:05")
+    print(journal.excerpt(paths[0], at, cfg), end="")
+
+
+def main(argv):
+    with open(journal.CONFIG, encoding="utf-8") as f:
+        cfg = json.load(f)
+    command, args = (argv or [""])[0], argv[1:]
+    if command == "list" or command == "cut" and args:
+        folder = args.pop(0) if command == "cut" else None
+        last = [e["at"] for e in journal.stored(cfg["corrections"]) if e["event"] == "done"]
+        days = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=cfg["review"]["days"])
+        span, names = {"--from": last[-1] if last else days.isoformat(), "--to": now()}, []
+        while args:
+            a = args.pop(0)
+            if a in span and args:
+                span[a] = args.pop(0)
+            elif a.startswith("-"):
+                sys.exit(__doc__)
+            else:
+                names.append(a)
+        cut(cfg, folder, names, span["--from"], span["--to"]) if folder else show(cfg, names, span["--from"], span["--to"])
+    elif command == "check" and len(args) > 1:
+        return check(cfg, *args)
+    elif command == "read" and len(args) == 2:
+        read(cfg, *args)
+    elif command == "read" and len(args) == 1:
+        m = journal.misses(cfg).get(args[0])
+        if not m or not m.get("excerpt"):
+            sys.exit(f"miss-review: {args[0]} " + ("was not explained, nothing is kept" if m else "is no miss"))
+        print(m["excerpt"], end="")
+    elif command == "kind" and len(args) > 1:
+        name, ids = args[0], args[1:]
+        unknown = [i for i in ids if i not in marks(cfg)]
+        if unknown or not re.fullmatch(r"[a-z][a-z0-9-]+", name):
+            sys.exit("miss-review: " + (f"no miss {', '.join(unknown)}, or it was withdrawn" if unknown else "a kind is named like reports-unchecked"))
+        record(cfg, event="kind", kind=name, misses=ids)
+        print(f"{name}: {' '.join(i for i, m in marks(cfg).items() if m['kind'] == name)}")
+    elif command == "fix" and len(args) in (2, 3) and args[1] in STATES:
+        name, state, text = (args + [""])[:3]
+        if not any(m["kind"] == name for m in marks(cfg).values()):
+            sys.exit(f"miss-review: no misses of the kind {name}")
+        if not text.strip() and not fixes(cfg).get(name):
+            sys.exit("miss-review: say what the correction is")
+        record(cfg, event="fix", kind=name, state=state, text=text.strip())
+        print(f"{name}: {state}, {fixes(cfg)[name]['text']}")
+    elif command == "done" and not args:
+        record(cfg, event="done")
+        print("the next list starts here")
+    else:
+        sys.exit(__doc__)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

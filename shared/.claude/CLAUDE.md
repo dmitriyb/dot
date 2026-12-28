@@ -67,6 +67,7 @@ live state do not.
 - Say plainly what is unverified, and distinguish "tested" from "should work".
 - When a check passes, ask whether it could ever have failed. A check that
   cannot fail is not a check.
+- When you find your own mistake that I have not marked, record it with `miss self` and tell me.
 
 ## Correctness before completion
 

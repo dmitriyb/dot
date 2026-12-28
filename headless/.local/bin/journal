@@ -6,10 +6,14 @@ journal verify [<session>...]       rebuild from the transcripts and compare; ex
 journal show [--from T] [--to T] [<session>...]   what went wrong or waited, over all sessions, in UTC
 journal hook                        build the session named by a hook's input; never fails the session
 A session is the start of its id. JOURNAL_CONFIG names another config file."""
-import datetime, fcntl, fnmatch, glob, json, os, re, sys
+import datetime, fcntl, fnmatch, functools, glob, json, os, re, sys
 
 CONFIG = os.environ.get("JOURNAL_CONFIG") or os.path.expanduser("~/.claude/journal/journal.json")
 USAGE = ("input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
+
+
+def flat(s):
+    return re.sub(r"\s+", " ", s).strip()
 
 
 def text_of(content):
@@ -221,6 +225,52 @@ def story(evs, cfg):
             out.append((e["at"], f"API error {e['error']}"))
         elif k == "refused":
             out.append((e["at"], f"{e['tool']} refused by {e['by']}"))
+    return out
+
+
+def entries(path):
+    """(time, who, text) of the conversation; the work of subagents is left out."""
+    for _, d in lines(path, 0):
+        att, content = d.get("attachment") or {}, (d.get("message") or {}).get("content")
+        if d.get("isSidechain") or d.get("isCompactSummary") or not d.get("timestamp"):
+            continue
+        origin = (d.get("origin") or att.get("origin") or {}).get("kind")
+        who = "OWNER" if origin == "human" else origin or "note"
+        if d.get("type") == "attachment" and att.get("type") == "queued_command":
+            yield d["timestamp"], who, text_of(att.get("prompt"))
+        elif d.get("subtype") == "compact_boundary":
+            yield d["timestamp"], "note", "context compacted"
+        elif d.get("type") in ("user", "assistant"):
+            for b in [{"type": "text", "text": content}] if isinstance(content, str) else content or []:
+                if b.get("type") == "text":
+                    typed = b["text"].startswith("<bash-input>")
+                    yield d["timestamp"], "ASSISTANT" if d["type"] == "assistant" else "OWNER" if typed else who, b["text"]
+                elif b.get("type") == "tool_use":
+                    yield d["timestamp"], "call", " ".join([b["name"], *(str(v) for v in b["input"].values())])
+                elif b.get("type") == "tool_result":
+                    yield d["timestamp"], "result", text_of(b.get("content"))
+
+
+@functools.lru_cache(maxsize=None)
+def spoken(path):
+    return [e for e in entries(path) if e[2].strip()]
+
+
+def around(path, at, cfg):
+    rows = spoken(path)
+    here = next((i for i, e in enumerate(rows) if moment(e[0]) >= moment(at)), len(rows))
+    return rows[max(0, here - cfg["excerpt"]["before"]):here + cfg["excerpt"]["after"]]
+
+
+def excerpt(path, at, cfg, quote=""):
+    """The conversation around a time. A message that holds the quote beyond the limit is shown from shortly before it."""
+    out = ""
+    for t, who, text in around(path, at, cfg):
+        limit = cfg["excerpt"]["chars"] if who in ("OWNER", "ASSISTANT", "peer") else cfg["excerpt"]["chars"] // 4
+        begin = flat(text).find(quote)
+        if begin >= 0 and begin + len(quote) > limit:
+            text = "... " + flat(text)[max(0, begin - limit // 2):]
+        out += f"[{t[:19].replace('T', ' ')}] {who}: {text[:limit]}" + (f" [{len(text) - limit} more characters]" if len(text) > limit else "") + "\n"
     return out
 
 

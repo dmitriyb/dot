@@ -4,6 +4,16 @@
   "runs": "/workspace/.claude-state/progress",
   "misses": "/workspace/.claude-state/misses.jsonl",
   "miss": {"asks": 3, "quote_chars": 12, "recall_chars": 4000},
+  "corrections": "/workspace/.claude-state/corrections.jsonl",
+  "excerpt": {"before": 8, "after": 5, "chars": 1200},
+  "review": {
+    "days": 14, "turns": 3, "merge_minutes": 15,
+    "look_for": {
+      "stopped after a failure": "^SILENT .*nothing running.*(steps: |last seen FAIL)",
+      "owner stepped in": "^interrupt$|refused by owner$",
+      "long wait on a job": "^SILENT .*job\\(s\\) running"
+    }
+  },
   "check_seconds": 600,
   "skip_projects": ["-tmp-*", "*-supervisor-probe-*"],
   "idle_minutes": 30,

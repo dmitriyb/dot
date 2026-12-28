@@ -14,14 +14,16 @@ Enforcement scaffolding baked into the Docker Claude images. Part of the larger 
   Its `journal hook` entries keep the progress journal of each session
   (`headless/.local/bin/journal`) and only record. Its `miss hook` entries record a mistake
   the owner marks with `miss:` in a message, a choice dialog or a refusal (`headless/.local/bin/miss`), and hold the turn
-  open until the agent has recorded where and why it was made, three times at most.
+  open until the agent has recorded where and why it was made, three times at most. The conversation
+  around the mistake is kept with the record, which then needs no transcript.
 
 - **`managed-settings.work.json`** — **overlay** copied over the base file in `Dockerfile.work`
   (managed settings are a single file, so this is a **superset**, not a merge). The **dcw
   lockdown**: the agent may edit/read/build/test but **must not commit or push** — you do those
   yourself. Covers every commit-creating porcelain (`commit`/`merge`/`rebase`/`cherry-pick`/
   `revert`/`am`) plus `push`. Backstopped by the touch key (anything that slips still needs a
-  physical touch).
+  physical touch). Its hooks are those of the base file; what they record stays on the work
+  volume. `docker/claude/tests/test_miss.py` fails when the two files differ in hooks.
 
 ## Important: these are NOT the wall
 

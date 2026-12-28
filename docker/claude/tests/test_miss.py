@@ -78,6 +78,9 @@ class World:
         return [tuple(l.split()[i] for i in (0, 3, 4)) + (" ".join(l.split()[5:]),) for l in self.call("list")[1].splitlines() if l.startswith("m")]
 
 
+hooks = [json.load(open(os.path.join(DOT, "docker", "claude", "harness", f"managed-settings.{c}.json")))["hooks"] for c in ("base", "work")]
+check("the work container runs the hooks of the base", hooks[1], hooks[0])
+
 with tempfile.TemporaryDirectory() as tmp:
     w = World(tmp, "marks")
     for i, (text, want) in enumerate({
@@ -89,6 +92,27 @@ with tempfile.TemporaryDirectory() as tmp:
         check(f"marks in {text!r}", [s[3] for s in w.states()[had:]], want)
     for text in ("Another Claude session sent a message:\nmiss: x", '<cross-session-message from="a">\nmiss: x', "<task-notification>\nmiss: x", "[SYSTEM NOTIFICATION - NOT USER INPUT]\nmiss: x"):
         check(f"no mark from {text[:20]!r}", w.hook("UserPromptSubmit", prompt=text, prompt_id="q"), None)
+
+    w = World(tmp, "excerpt")
+    long = " ".join(f"word{i}" for i in range(400))
+    w.types("please test it"), w.says("I will."), w.says(long + "\nall of it\nis tested. " + long), w.runs(long + " run python3 x/y.py now"), w.types("no, it is not")
+    kept = lambda id: json.loads([l for l in open(w.root + "/state/misses.jsonl") if f'"{id}"' in l][-1])
+    w.submit("miss: not tested"), w.explain("m1", quote="all of it is tested.")
+    text = kept("m1")["excerpt"].splitlines()
+    check("the conversation is kept with the miss", [l.split("] ", 1)[1].split(": ")[0] for l in text], ["OWNER", "ASSISTANT", "ASSISTANT", "call", "OWNER", "OWNER"])
+    check("on both sides of the mistake", (text[0].endswith("please test it"), text[4].endswith("no, it is not")), (True, True))
+    check("the quote is in it, however deep in a message", ("] ASSISTANT: ... " in text[2], "word399 all of it is tested. word0" in text[2], len(text[2]) < 1300), (True, True, True))
+    check("a message without the quote is shown from its start", "call: Bash word0 word1" in text[3], True)
+    w.call("self", stdin=json.dumps({"quote": "run python3 x/y.py now", "text": "t", "cause": "c", "affected": "a", "check": "k"}))
+    check("a found one keeps it too, a command's quote included", "run python3 x/y.py now" in kept("m2")["excerpt"], True)
+    w.submit("miss: wrong"), w.call("explain", "m3", stdin=json.dumps({"quote": "all of it is tested.", "dispute": "it was"}))
+    check("and a disputed one", (kept("m3")["event"], "all of it is tested." in kept("m3")["excerpt"]), ("disputed", True))
+    w.runs(command := "cat " + "x" * 320), w.runs("ls " + "y" * 400), w.submit("miss: a long one"), w.explain("m4", quote=command)
+    text = [l.split("] ", 1)[1] for l in kept("m4")["excerpt"].splitlines()]
+    check("a quote longer than the limit is shown from its start", [l[:20] for l in text if "xxx" in l], ["call: ... Bash cat x"])
+    check("and the messages without it from theirs", [l[:14] for l in text if "yyy" in l], ["call: Bash ls "])
+    check("where is still a session and a time", kept("m1")["where"], [SID, "2026-01-01T10:03:00.000Z"])
+    check("the list does not print it", "please test it" in w.call("list")[1], False)
 
     w = World(tmp, "flow")
     w.says("First, run python3 x/y.py\n now.")
