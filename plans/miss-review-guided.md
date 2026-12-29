@@ -1,6 +1,6 @@
 # miss-review — a guided review with a full history of corrections
 
-**Repo:** `dot` · **Builds on:** `miss`, `miss-review`, `journal`, the `/miss-review` skill · **Status:** stage 1 designed, not started; stage 2 after real use
+**Repo:** `dot` · **Builds on:** `miss`, `miss-review`, `journal`, the `/miss-review` skill · **Status:** stage 1 built and tested on generated records, not yet used in a real review; stage 2 after real use
 
 ## Why
 
@@ -37,22 +37,22 @@ Reviewed is not solved. A mark is reviewed once its group has an outcome. A corr
 ## Who holds what
 
 - **Script:** statuses, order, table, history, links that follow from times, the conditions of a proposal (its situation, several sessions or the owner's words, the successes it would break), refusal to skip a group.
-- **Hook:** after a compaction or in a new session, returns the open review and its current group, so that nothing depends on the agent's memory. When the owner marks a new mistake, names the groups whose correction is on, so that a return is linked at once and not at the next review.
+- **Hook:** after a compaction returns the open review and its current group to the session that leads it, so that nothing depends on the agent's memory. Other sessions are not told of it; a new one goes on from the same group when the skill is invoked. When the owner marks a new mistake, names the groups whose correction is on, so that a return is linked at once and not at the next review.
 - **Skill:** only the judgement: what belongs together, what to offer, how to test it on past sessions, how to talk about it.
 
 ## Stage 1 — in the present commands
 
 ### Acceptance criteria
 
-- [ ] The table is printed by one command, and each of its numbers can be opened as a list of marks or groups.
-- [ ] Every group that meets the conditions is gone through in one review; what does not meet them is listed with the reason.
-- [ ] The next group is refused while the current one has no outcome; an outcome needs the owner's words from the session.
-- [ ] A review interrupted by a compaction or a new session goes on from the same group.
-- [ ] A group shows all its earlier corrections with their outcomes.
-- [ ] A mark made after its correction was switched on is shown as a return without anyone linking it by hand.
-- [ ] A mark can be linked to the correction that caused it, and that correction then asks to be reworked or removed.
-- [ ] Reviewed marks and those corrected in place do not come up again.
-- [ ] The present records are read as they are, with nothing lost.
+- [x] The table is printed by one command, and each of its numbers can be opened as a list of marks or groups.
+- [x] Every group that meets the conditions is gone through in one review; what does not meet them is listed with the reason.
+- [x] The next group is refused while the current one has no outcome; an outcome needs the owner's words from the session.
+- [x] A review interrupted by a compaction or a new session goes on from the same group.
+- [x] A group shows all its earlier corrections with their outcomes.
+- [x] A mark made after its correction was switched on is shown as a return without anyone linking it by hand.
+- [x] A mark can be linked to the correction that caused it, and that correction then asks to be reworked or removed.
+- [x] Reviewed marks and those corrected in place do not come up again.
+- [x] The present records are read as they are, with nothing lost.
 
 ## Stage 2 — a command-line tool of its own
 

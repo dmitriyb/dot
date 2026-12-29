@@ -22,11 +22,12 @@ class World:
         self.root, self.n = os.path.join(tmp, name), 0
         os.makedirs(self.root + "/bin")
         os.makedirs(self.root + "/projects/-p")
-        shutil.copy(os.path.join(BIN, "journal"), self.root + "/bin/journal")
+        for f in ("journal", "progress", "mandate", "miss-review"):
+            shutil.copy(os.path.join(BIN, f), self.root + "/bin/" + f)
         shutil.copy(CMD, self.root + "/bin/miss")
         for f in ("miss.md", "good.md"):
             shutil.copy(os.path.join(CONF, f), self.root)
-        cfg = {**json.load(open(os.path.join(CONF, "journal.json"))), "transcripts": self.root + "/projects", "journals": self.root + "/journal", "runs": self.root + "/runs", "misses": self.root + "/state/misses.jsonl"}
+        cfg = {**json.load(open(os.path.join(CONF, "journal.json"))), "transcripts": self.root + "/projects", "journals": self.root + "/journal", "runs": self.root + "/runs", "misses": self.root + "/state/misses.jsonl", "corrections": self.root + "/state/corrections.jsonl"}
         json.dump(cfg, open(self.root + "/journal.json", "w"))
 
     def path(self, sid=SID):
@@ -143,6 +144,35 @@ with tempfile.TemporaryDirectory() as tmp:
     w = World(tmp, "one word, two sorts")
     w.hook("UserPromptSubmit", prompt="miss: same", prompt_id="p1"), w.queues("good: same"), w.hook("Stop")
     check("praise is not taken for a mistake with the same words", [s[0] for s in w.states()], ["m1", "g1"])
+
+    w = World(tmp, "with a review")
+    def log(**k):
+        os.makedirs(w.root + "/state", exist_ok=True)
+        with open(w.root + "/state/corrections.jsonl", "a") as f:
+            f.write(json.dumps({"at": "2026-01-01T09:00:00.000Z", **k}) + "\n")
+    w.says("some words of the model"), w.submit("miss: one", "p1"), w.explain("m1", quote="some words of the model")
+    check("no review, nothing about one", w.hook("SessionStart", source="compact"), "Mistakes marked in this session, do not repeat them:\n- m1 (explained) one When: w Cause: c")
+    log(event="review", session=OTHER)
+    check("nor about another session's", "miss-review" in w.hook("SessionStart", source="compact"), False)
+    log(event="review", session=SID), log(event="single", marks=["m1"])
+    check("after a compaction the open review comes back", w.hook("SessionStart", source="compact").split("\n\n")[1], "A miss-review is open in this session, led by the skill of that name. Next: show the owner the singles, miss-review show singles, then miss-review done")
+    log(event="kind", kind="guesses", misses=["m1"]), log(event="fix", kind="guesses", state="proposed", when="a number is given", text="t"), log(event="fix", kind="guesses", state="agreed", id="c1")
+    check("a correction that is not on is not named", "guesses" in w.submit("miss: two", "p2"), False)
+    log(event="fix", kind="guesses", state="on", id="c1")
+    named = "Corrections are on for the groups below. If this mistake is one of them, say so to the owner and record it after the finding: miss-review kind <group> <id>\n- guesses: when a number is given"
+    told = w.submit("miss: three", "p3")
+    check("one that is on is named with a new mistake, after its task", (told.startswith("The owner marked a mistake as m3"), told.endswith(named)), (True, True))
+    check("not with praise, nor with an ordinary message", ("guesses" in w.submit("good: four", "p4"), w.submit("go on", "p5")), (False, None))
+    w.queues("miss: typed while it worked")
+    check("and when the turn is held", w.hook("Stop").count(named), 1)
+    w.explain("m2", quote="some words of the model"), w.explain("m3", quote="some words of the model"), w.explain("m4", quote="some words of the model")
+    log(event="done")
+    check("no hook failed", os.path.exists(w.root + "/journal/errors.log"), False)
+    with open(w.root + "/state/corrections.jsonl", "a") as f:
+        f.write("{broken\n")
+    check("a broken review does not cost the mark", (w.submit("miss: five", "p6") or "").startswith("The owner marked a mistake as m5"), True)
+    check("nor what is recalled", (w.hook("SessionStart", source="compact") or "").startswith("Mistakes marked in this session"), True)
+    check("and is recorded", [l.split()[2:4] for l in open(w.root + "/journal/errors.log")], [["running", "JSONDecodeError:"], ["resume", "JSONDecodeError:"]])
 
     w = World(tmp, "excerpt")
     long = " ".join(f"word{i}" for i in range(400))

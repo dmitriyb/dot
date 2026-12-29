@@ -146,6 +146,25 @@ def sync(log, session, transcript):
             cancel(log, session, cancelled, d["timestamp"])
 
 
+def review(cfg, name, *a):
+    """What `miss-review` adds to a hook's text. A mark must be recorded and explained even when this fails."""
+    try:
+        spec = importlib.util.spec_from_loader("miss_review", importlib.machinery.SourceFileLoader("miss_review", os.path.join(HERE, "miss-review")))
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return getattr(module, name)(cfg, *a)
+    except Exception as e:
+        failed(cfg, name, e)
+        return ""
+
+
+def failed(cfg, where, e):
+    folder = cfg.get("journals") or os.path.expanduser("~")
+    os.makedirs(folder, exist_ok=True)
+    with open(os.path.join(folder, "errors.log"), "a", encoding="utf-8") as f:
+        f.write(f"{datetime.datetime.now(datetime.timezone.utc).isoformat()} miss {where} {type(e).__name__}: {e}\n")
+
+
 def task(cfg, m, transcript):
     with open(os.path.join(os.path.dirname(os.path.realpath(journal.CONFIG)), m["event"] + ".md"), encoding="utf-8") as f:
         return f.read().format(id=m["id"], text=m["text"] or "(no words; look at your last reply first)", transcript=transcript)
@@ -165,20 +184,20 @@ def hook(cfg, d):
     event, session, transcript = d["hook_event_name"], d["session_id"], d["transcript_path"]
     with Log(cfg) as log:
         if event == "SessionStart":
-            text = recall(cfg, log.session(session))
+            text = "\n\n".join(t for t in (recall(cfg, log.session(session)), review(cfg, "resume", session)) if t)
         elif event == "UserPromptSubmit":
             prompt, now = d.get("prompt") or "", datetime.datetime.now(datetime.timezone.utc).isoformat()
             texts, cancelled = ([], []) if NOT_OWNER.match(prompt) else marks(prompt, transcript, now)
             cancel(log, session, cancelled, now)
             new = [log.add(sort, session=session, by="owner", text=t, prompt=d.get("prompt_id")) for sort, t in texts]
-            text = "\n".join(task(cfg, m, transcript) for m in log.session(session) if m["id"] in new)
+            text = "\n".join([task(cfg, m, transcript) for m in log.session(session) if m["id"] in new] + ([review(cfg, "running")] if any(sort == "miss" for sort, _ in texts) else [])).strip()
         elif event == "Stop":
             sync(log, session, transcript)
             due = [m for m in log.session(session) if m["by"] == "owner" and m["state"] == "open" and m["asked"] < cfg["miss"]["asks"]]
             for m in due:
                 log.add("asked", m["id"])
             if due:
-                print(json.dumps({"decision": "block", "reason": "\n".join(task(cfg, m, transcript) for m in due)}, ensure_ascii=False))
+                print(json.dumps({"decision": "block", "reason": "\n".join([task(cfg, m, transcript) for m in due] + ([review(cfg, "running")] if any(m["event"] == "miss" for m in due) else [])).strip()}, ensure_ascii=False))
             return
         else:
             return
@@ -234,10 +253,7 @@ def main(argv):
             d = json.load(sys.stdin)
             hook(cfg, d)
         except Exception as e:
-            folder = cfg.get("journals") or os.path.expanduser("~")
-            os.makedirs(folder, exist_ok=True)
-            with open(os.path.join(folder, "errors.log"), "a", encoding="utf-8") as f:
-                f.write(f"{datetime.datetime.now(datetime.timezone.utc).isoformat()} miss {d.get('hook_event_name') if isinstance(d, dict) else ''} {type(e).__name__}: {e}\n")
+            failed(cfg, d.get("hook_event_name") if isinstance(d, dict) else "", e)
         return
     with open(journal.CONFIG, encoding="utf-8") as f:
         cfg = json.load(f)

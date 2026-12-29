@@ -1,17 +1,27 @@
 #!/usr/bin/env python3
-"""What the miss-review skill reads and records. Everything it prints stays on this machine: it holds the owner's words.
+"""The review of marked mistakes and methods: this command keeps the order and the history, the miss-review skill judges, the owner decides.
+Everything it prints stays on this machine: it holds the owner's words.
 
-miss-review list [--from T] [--to T] [<session or project>...]   corrections, marks, successes, and the places the journal points at; names limit the places only
-miss-review cut <folder> [the same options]                      every place in a file of its own, for one reader each
-miss-review check <folder> <run>...                              the readers' answers, from the folders of the workflow's runs, a later answer winning; exit 1 while a place is unread
-miss-review read <session> <time>                                the conversation around one place
-miss-review read <mark>                                          the conversation kept with a mark when it was explained
-miss-review kind <name> <mark>...                                one rule would have stopped these misses and repeats these methods
-miss-review fix <name> proposed < object                         a proposal: {"when": the situation, "do", "instead", "untried": where nobody has seen it work, "breaks": [successes it would have broken]}
-miss-review fix <name> declined|on|off                           what became of it; `on` from the moment it runs in sessions
-miss-review done                                                 the next list starts where this one ended
-A mark is an example. A proposal needs marks of its kind from several sessions, or "owner": the owner's words in this session that ask for a rule after one case.
-Times are UTC. Without --from the list starts after the last review."""
+miss-review start                                   open a review or go on with the open one: the table, and what has to be sorted
+miss-review table                                   how many marks, groups and corrections stand where, and what comes next
+miss-review show <list>|<mark>|<group>|<correction> what a number of the table counts, or one thing in full; also `successes`, `reviewed`, `closed`
+miss-review kind <group> <mark>...                  one rule would have stopped these misses and repeats these methods
+miss-review single <mark>...                        nothing else is like these yet
+miss-review next [<group>]                          the group to talk about: its marks, all its corrections and what came of them; refused while the last one has no outcome
+miss-review fix <group> proposed < object           a correction: {"when": the situation, "do", "instead", "untried": where nobody has seen it work, "breaks": [successes it would have broken]}
+miss-review fix <group> agreed|declined <words>     the outcome of the group's last proposal
+miss-review fix <group> later <words>               no outcome in this review
+miss-review fix <group> on|off <words>              the agreed correction runs in sessions from now on, or no longer
+miss-review caused <correction> <mark> <how> <words> this mistake was made because of that correction
+miss-review close <mark>... <words>                 corrected in place, no rule to draw from it
+miss-review done                                    end the review; refused while a mark is unsorted or a group has no outcome
+miss-review places [--from T] [--to T] [<session or project>...]   the places the journal points at, since the last review unless said otherwise
+miss-review cut <folder> [the same options]         every place in a file of its own, for one reader each
+miss-review check <folder> <run>...                 the readers' answers, from the folders of the workflow's runs, a later answer winning; exit 1 while a place is unread
+miss-review read <session> <time>                   the conversation around one place
+miss-review read <mark>                             the conversation kept with a mark when it was explained
+
+<words> are the owner's, copied from this session: a whole message, or a part of one that is long enough. A group needs marks from several sessions, or "owner" in the proposal: the owner's words that ask for a rule after one case. Times are UTC."""
 import datetime, fcntl, glob, importlib.machinery, importlib.util, json, os, re, sys
 
 sys.dont_write_bytecode = True
@@ -21,11 +31,12 @@ mandate = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(mandate)
 journal = mandate.journal
 
-STATES = ("declined", "on", "off")
 PROPOSAL = ("when", "do", "instead", "untried")
+OPEN = ("unsorted", "group", "single", "later")
 now = lambda: datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 short = lambda t: t[:16].replace("T", " ")
 session_of = lambda p: os.path.basename(p)[:-6]
+after = lambda a, b: not b or journal.moment(a) > journal.moment(b)
 
 
 def record(cfg, **event):
@@ -35,38 +46,137 @@ def record(cfg, **event):
         f.write(json.dumps({"at": now(), **event}, ensure_ascii=False) + "\n")
 
 
-def marks(cfg):
-    """{id: miss or good} without the withdrawn ones and disputed praise; `made` is when the work was done, or marked if that is not known."""
-    kinds = {i: e["kind"] for e in journal.stored(cfg["corrections"]) if e["event"] == "kind" for i in e["misses"]}
-    return {i: {**m, "kind": kinds.get(i), "made": (m.get("where") or [0, m["at"]])[1]} for i, m in journal.marked(cfg).items() if m["state"] not in ("withdrawn", *(["disputed"] if m["event"] == "good" else []))}
+class History:
+    """What the log says, read from its start each time: where every mark was put, every correction with what became of it, the open review.
+    `n`, the place in the log, orders events; a mark is reviewed when its group got an outcome after the mark was put there."""
 
+    def __init__(self, cfg):
+        self.cfg, self.put, self.fixes, self.outcome, self.put_off = cfg, {}, [], {}, {}
+        self.review, self.shown, self.since, self.times = None, None, "", None
+        for n, e in enumerate(journal.stored(cfg["corrections"])):
+            self.read(n, e)
+        self.marks = {i: {**m, "made": (m.get("where") or [0, m["at"]])[1], "in": (m.get("where") or [m["session"]])[0]}
+                      for i, m in journal.marked(cfg).items() if m["state"] not in ("withdrawn", *(["disputed"] if m["event"] == "good" else []))}
 
-def seen(cfg, kind):
-    """The sessions in which the explained marks of a kind were made. A session stands for a task: that much a script can tell."""
-    return {(m.get("where") or [m["session"]])[0] for m in marks(cfg).values() if m["kind"] == kind and m["state"] == "explained"}
+    def read(self, n, e):
+        event, group = e["event"], e.get("kind")
+        if event == "kind":
+            self.put.update({i: (n, "group", group) for i in e["misses"]})
+        elif event in ("single", "closed"):
+            self.put.update({i: (n, event, None) for i in e["marks"]})
+        elif event == "fix" and e["state"] == "proposed":
+            self.fixes.append({"breaks": [], **e, "id": f"c{len(self.fixes) + 1}", "n": n, "steps": [("proposed", e["at"])], "caused": [], "replaces": next((c["id"] for c in reversed(self.fixes) if c["kind"] == group), None),
+                               "marks": [i for i, (_, how, g) in self.put.items() if g == group]})
+        elif event == "fix":
+            for c in self.fixes:
+                if c["id"] == e["id"]:
+                    c["steps"].append((e["state"], e["at"]))
+                elif e["state"] == "on" and c["kind"] == group and c["steps"][-1][0] == "on":
+                    c["steps"].append(("replaced", e["at"]))
+            if e["state"] in ("agreed", "declined"):
+                self.outcome[group], self.shown = n, None
+        elif event == "later":
+            self.put_off[group], self.shown = n, None
+        elif event == "caused":
+            next(c for c in self.fixes if c["id"] == e["fix"])["caused"].append((e["mark"], e["how"], n))
+        elif event == "shown":
+            self.shown = {**e, "n": n}
+        elif event == "review":
+            self.review = {**e, "at": self.review["at"] if self.review else e["at"]}
+        elif event == "done":
+            self.review, self.shown, self.put_off, self.since = None, None, {}, e["at"]
 
+    def of(self, group):
+        return {i: m for i, m in self.marks.items() if self.put.get(i, (0, 0, None))[2] == group}
 
-def fixes(cfg):
-    """{kind: its correction}: what was proposed last, its state, and when it was first and last switched on."""
-    out = {}
-    for e in journal.stored(cfg["corrections"]):
-        if e["event"] == "fix":
-            old = out.get(e["kind"], {})
-            on = {"first_on": old.get("first_on") or e["at"], "last_on": e["at"]} if e["state"] == "on" else {}
-            kept = {k: old[k] for k in ("first_on", "last_on") if k in old} if e["state"] == "proposed" else old
-            out[e["kind"]] = {"text": "", "breaks": [], **kept, **on, **e}
-    return out
+    def groups(self):
+        return sorted({self.put[i][2] for i in self.marks if i in self.put} - {None}, key=lambda g: (-len(self.of(g)), g))
+
+    def seen(self, group):
+        """The sessions in which the explained marks of a group were made. A session stands for a task: that much a script can tell."""
+        return {m["in"] for m in self.of(group).values() if m["state"] == "explained"}
+
+    def corrections(self, group, *states):
+        return [c for c in self.fixes if c["kind"] == group and (not states or c["steps"][-1][0] in states)]
+
+    def ready(self, group):
+        """Several cases, or a correction the owner once agreed to."""
+        return len(self.seen(group)) >= self.cfg["review"]["sessions"] or any("agreed" in dict(c["steps"]) for c in self.corrections(group))
+
+    def waits(self, group):
+        """The places in the log of what the group's last outcome does not cover: marks put there since, and mistakes its corrections were found to have caused."""
+        last = self.outcome.get(group, -1)
+        return [n for n in [self.put[i][0] for i in self.of(group)] + [n for c in self.corrections(group) for i, _, n in c["caused"] if i in self.marks] if n > last]
+
+    def pending(self):
+        return [g for g in self.groups() if self.ready(g) and any(n > self.put_off.get(g, -1) for n in self.waits(g))]
+
+    def status(self, i):
+        n, how, group = self.put.get(i, (0, "unsorted", None))
+        if how != "group":
+            return how
+        return "reviewed" if n < self.outcome.get(group, -1) else "single" if not self.ready(group) else "later" if n < self.put_off.get(group, -1) else "group"
+
+    def new(self, i):
+        return after(self.marks[i]["at"], self.since)
+
+    def spans(self, c):
+        """[(from, to)] while the correction was on."""
+        return [(at, c["steps"][k + 1][1] if k + 1 < len(c["steps"]) else now()) for k, (state, at) in enumerate(c["steps"]) if state == "on"]
+
+    def returned(self, c):
+        return [i for i, m in self.of(c["kind"]).items() if m["event"] == "miss" and any(after(m["made"], a) and after(b, m["made"]) for a, b in self.spans(c))]
+
+    def caused(self, c):
+        return [i for i, _, _ in c["caused"] if i in self.marks]
+
+    def owner(self):
+        """When the owner wrote, in all sessions."""
+        if self.times is None:
+            paths = journal.transcripts(self.cfg, [])
+            for p in paths:
+                journal.build(p, self.cfg)
+            self.times = [e["at"] for p in paths for e in journal.stored(journal.journal_path(p, self.cfg)) if e["kind"] == "owner" and e.get("at")]
+        return self.times
+
+    def messages(self, c):
+        return sum(after(t, self.spans(c)[-1][0]) for t in self.owner())
+
+    def holds(self, c):
+        return not self.returned(c) and not self.caused(c) and self.messages(c) >= self.cfg["review"]["window"]
+
+    def lists(self):
+        """{name: (what it counts, [ids])}: the numbers of the table, each open to `show`."""
+        by = {s: [i for i in self.marks if self.status(i) == s] for s in (*OPEN, "reviewed", "closed")}
+        waiting = [i for i in self.marks if self.status(i) in OPEN]
+        on = [c for c in self.fixes if c["steps"][-1][0] == "on"]
+        ids = lambda cs: [c["id"] for c in cs]
+        return {
+            "new": ("new marks", [i for i in waiting if self.new(i)]), "left": ("marks left from before", [i for i in waiting if not self.new(i)]),
+            "unsorted": ("of both: not sorted yet", by["unsorted"]), "in-groups": ("of both: in groups to go through", by["group"]), "singles": ("of both: single, or a group from one session only", by["single"]), "later": ("of both: put off in this review", by["later"]),
+            "groups": ("groups to go through", self.pending()), "agreed": ("corrections agreed, not on yet", ids(c for c in self.fixes if c["steps"][-1][0] == "agreed")),
+            "on": ("corrections on", ids(on)), "holding": (f"of them: no return in {self.cfg['review']['window']} messages of the owner", ids(c for c in on if self.holds(c))),
+            "returned": ("of them: the mistake came back", ids(c for c in on if self.returned(c))), "caused": ("of them: caused another mistake", ids(c for c in on if self.caused(c))),
+            "reviewed": (None, by["reviewed"]), "closed": (None, by["closed"])}
+
+    def then(self):
+        """What comes next in the open review."""
+        unsorted, pending = self.lists()["unsorted"][1], self.pending()
+        if not self.review:
+            return "No review is open: miss-review start"
+        if unsorted:
+            return f"Next: put {' '.join(unsorted)} into groups or leave them single, then miss-review table"
+        if self.shown:
+            return f"Next: the group {self.shown['kind']} is under discussion and has no outcome; miss-review next shows it again"
+        if pending:
+            return f"Next: miss-review next, {len(pending)} to go through: {' '.join(pending)}"
+        return "Next: show the owner the singles, miss-review show singles, then miss-review done"
 
 
 def successes(cfg):
-    """({id: the owner's good}, {run: what its records show})."""
-    goods = {i: m for i, m in marks(cfg).items() if m["event"] == "good"}
-    runs = {}
-    for path in sorted(glob.glob(os.path.join(cfg["runs"], "*", "plan.json"))):
-        run = os.path.basename(os.path.dirname(path))
-        if mandate.progress.history(cfg, run):
-            runs[run] = mandate.successes(cfg, run)
-    return goods, runs
+    """{run: what its records show}."""
+    paths = sorted(glob.glob(os.path.join(cfg["runs"], "*", "plan.json")))
+    return {run: mandate.successes(cfg, run) for run in (os.path.basename(os.path.dirname(p)) for p in paths) if mandate.progress.history(cfg, run)}
 
 
 def rate(made, owner, start, end):
@@ -74,6 +184,125 @@ def rate(made, owner, start, end):
     inside = lambda times: sum(journal.moment(start) <= journal.moment(t) < journal.moment(end) for t in times)
     n, of = inside(made), inside(owner)
     return f"{100 * n / of:.1f} ({n} in {of} messages)" if of else f"{n} in 0 messages"
+
+
+def show_mark(h, i):
+    m, group = h.marks[i], h.put.get(i, (0, 0, None))[2]
+    print(f"{i} by {m['by']}, {m['state']}, {'new, ' if h.new(i) else ''}{'group ' + group if group else h.status(i)}, {short(m['made'])} {m['in']}: {m['text']}")
+    for k in ("quote", "when", "cause", "affected", "check", "method", "instead", "dispute"):
+        if m.get(k):
+            print(f"  {k}: {m[k]}")
+
+
+def show_fix(h, c):
+    print(f"{c['id']} for {c['kind']}, " + ", ".join(f"{state} {short(at)}" for state, at in c["steps"]) + f": {c['text']}")
+    on = c["steps"][-1][0] == "on"
+    for title, value in (("answers", " ".join(c["marks"])), ("came after", c["replaces"]), ("the owner asked for it", c.get("owner")), ("would break", " ".join(c["breaks"])), ("the mistake came back", " ".join(h.returned(c))),
+                         ("caused", "; ".join(f"{i}, {how}" for i, how, _ in c["caused"] if i in h.marks)), ("without a return", f"{h.messages(c)} of {h.cfg['review']['window']} messages of the owner" if on and not h.returned(c) else "")):
+        if value:
+            print(f"  {title}: {value}")
+    first = [a for x in h.corrections(c["kind"]) for a, _ in h.spans(x)][:1]
+    for sort, name in (("miss", "marks"), ("good", "good marks")) if on else ():
+        mine, start = ([m["made"] for m in ms.values() if m["by"] == "owner" and m["event"] == sort] for ms in (h.of(c["kind"]), h.marks))
+        if start and any(m["event"] == sort for m in h.of(c["kind"]).values()):
+            print(f"  owner's {name} per 100 messages: before {rate(mine, h.owner(), min(start, key=journal.moment), first[0])}, after {rate(mine, h.owner(), h.spans(c)[-1][0], now())}")
+
+
+def show_successes(h):
+    goods, runs = [i for i, m in h.marks.items() if m["event"] == "good"], successes(h.cfg)
+    right, wrong = (sum(len(r[k]) for r in runs.values()) for k in ("right", "wrong"))
+    accepted = [r for r in runs.values() if r["state"] == "accepted"]
+    print(f"SUCCESSES: {len(goods)} marked by the owner, {right} of {right + wrong} steps right the first time and within their cost, {sum(not r['owner'] for r in accepted)} of {len(accepted)} accepted runs without the owner stepping in")
+    for i in goods:
+        show_mark(h, i)
+    for run, r in runs.items():
+        print(f"{run} {r['state']}, {short(r['at'])} {r['lead']}, the owner stepped in {r['owner']} times; right: {', '.join(r['right']) or 'none'}" + (f"; not: {', '.join(r['wrong'])}" if r["wrong"] else ""))
+
+
+def show_group(h, group):
+    mine, n = h.of(group), len(h.seen(group))
+    fresh = [i for i in mine if h.status(i) != "reviewed"]
+    print(f"GROUP {group}: {len(mine)} marks, {len(fresh)} not reviewed yet, seen in {n} session{'s' * (n != 1)}")
+    for title, ids in (("NOT REVIEWED YET", fresh), ("REVIEWED BEFORE", [i for i in mine if i not in fresh])):
+        if ids:
+            print(f"\n{title}")
+            for i in ids:
+                show_mark(h, i)
+    print("\nCORRECTIONS SO FAR" + ("" if h.corrections(group) else ": none"))
+    for c in h.corrections(group):
+        show_fix(h, c)
+
+
+def table(h):
+    print(f"REVIEW since {short(h.review['at'])}, the last one ended {short(h.since) or 'never'}\n" if h.review else "NO REVIEW IS OPEN\n")
+    print("| What | How many | Which | Open with |\n|---|---|---|---|")
+    for name, (label, ids) in h.lists().items():
+        if label:
+            print(f"| {label} | {len(ids)} | {' '.join(ids)} | `show {name}` |")
+
+
+def show(h, name):
+    if name in h.lists():
+        for i in h.lists()[name][1] or ["none"]:
+            show(h, i) if i != "none" else print(i)
+    elif name in h.marks:
+        show_mark(h, name)
+    elif name == "successes":
+        show_successes(h)
+    elif name in h.groups():
+        show_group(h, name)
+    elif name in [c["id"] for c in h.fixes]:
+        show_fix(h, next(c for c in h.fixes if c["id"] == name))
+    else:
+        sys.exit(f"miss-review: no list, mark, group or correction {name}")
+
+
+def start(cfg):
+    record(cfg, event="review", session=os.environ.get("CLAUDE_CODE_SESSION_ID") or "")
+    h = History(cfg)
+    table(h)
+    unsorted, singles = h.lists()["unsorted"][1], h.lists()["singles"][1]
+    if unsorted:
+        print("\nTO SORT")
+        for i in unsorted:
+            show_mark(h, i)
+        print("\nKNOWN GROUPS" + ("" if h.groups() else ": none"))
+        for g in h.groups():
+            print(g)
+            for i, m in h.of(g).items():
+                print(f"  {i}: {m.get('when') or m['text']}")
+        rest = [i for i in singles if not h.put[i][2]]
+        print("\nSINGLES FROM BEFORE" + ("" if rest else ": none"))
+        for i in rest:
+            print(f"  {i}: {h.marks[i].get('when') or h.marks[i]['text']}")
+    print("\n" + h.then())
+
+
+def following(h, name):
+    if not h.review or h.lists()["unsorted"][1]:
+        sys.exit("miss-review: " + h.then())
+    if h.shown and name not in (None, h.shown["kind"]):
+        sys.exit(f"miss-review: {h.shown['kind']} has no outcome yet; record what the owner said, or put it off with the owner's words")
+    if name and name not in h.groups():
+        sys.exit(f"miss-review: no group {name}")
+    group = h.shown["kind"] if h.shown else name or (h.pending() or [None])[0]
+    if group:
+        if not h.shown:
+            record(h.cfg, event="shown", kind=group)
+        show_group(h, group)
+        print()
+        show_successes(h)
+    print("\n" + (f"Next: offer one correction, talk it through, then miss-review fix {group} proposed, and agreed, declined or later with the owner's words" if group else h.then()))
+
+
+def said(cfg, words, since):
+    """The owner's words, if they were written in this session after `since`: a short answer must be a whole message, or any "yes" would fit."""
+    asked, paths = journal.flat(words), journal.transcripts(cfg, [os.environ.get("CLAUDE_CODE_SESSION_ID") or "-"])
+    least = cfg["miss"]["quote_chars"]
+    fits = lambda text: asked and (asked == text or len(asked) >= least and asked in text)
+    if not any(who == "OWNER" and at and after(at, since) and fits(journal.flat(text)) for p in paths for at, who, text in journal.entries(p)):
+        sys.exit(f"miss-review: the owner did not write that in this session after {short(since)}; copy a whole message, or at least {least} characters of one")
+    return words.strip()
 
 
 def places(cfg, paths, start, end):
@@ -108,50 +337,6 @@ def select(cfg, names, start, end):
     for p in every:
         journal.build(p, cfg)
     return every, places(cfg, [p for p in every if not names or any(fits(p, n) for n in names)], start, end)
-
-
-def show(cfg, names, start, end):
-    every, chosen = select(cfg, names, start, end)
-    path = {session_of(p): p for p in every}
-    all_marks, corrections = marks(cfg), fixes(cfg)
-    owner = [e["at"] for p in every for e in journal.stored(journal.journal_path(p, cfg)) if e["kind"] == "owner" and e.get("at")]
-    first = {sort: min((m["made"] for m in all_marks.values() if m["by"] == "owner" and m["event"] == sort), key=journal.moment, default=None) for sort in ("miss", "good")}
-    print(f"From {short(start)} to {short(end)} UTC\n\nKINDS")
-    for kind in sorted({m["kind"] for m in all_marks.values() if m["kind"]}):
-        mine = {i: m for i, m in all_marks.items() if m["kind"] == kind}
-        missed, good = ({i: m for i, m in mine.items() if m["event"] == sort} for sort in ("miss", "good"))
-        by_owner = [m["made"] for m in missed.values() if m["by"] == "owner"]
-        print(f"{kind}: " + "; ".join(([f"{len(by_owner)} by the owner, {len(missed) - len(by_owner)} by an agent: {' '.join(missed)}"] if missed else []) + ([f"done well: {' '.join(good)}"] if good else [])))
-        c = corrections.get(kind)
-        if c:
-            print(f"  correction {c['state']} since {short(c['at'])}: {c['text']}" + (f"\n  would break: {' '.join(c['breaks'])}" if c["breaks"] else ""))
-            n = len(seen(cfg, kind))
-            print(f"  seen in {n} session{'s' * (n != 1)}" + (f"; the owner asked for it: {c['owner']}" if c.get("owner") else "; an example, not a proposal, until it is seen in another" if c["state"] == "proposed" and n < cfg["review"]["sessions"] else ""))
-        for sort, name, made in (("miss", "marks", by_owner), ("good", "good marks", [m["made"] for m in good.values()])):
-            if c and c["state"] == "on" and first[sort] and (missed if sort == "miss" else good):
-                print(f"  owner's {name} per 100 messages: before {rate(made, owner, first[sort], c['first_on'])}, after {rate(made, owner, c['last_on'], now())}")
-    print("\nMARKS WITHOUT A KIND")
-    for i, m in all_marks.items():
-        if not m["kind"] and m["event"] == "miss":
-            print(f"{i} by {m['by']}, {m['state']}, {short(m['made'])} {(m.get('where') or [m['session']])[0]}: {m['text']}")
-            for k in ("quote", "when", "cause", "affected", "check", "dispute"):
-                if m.get(k):
-                    print(f"  {k}: {m[k]}")
-    goods, runs = successes(cfg)
-    right, wrong = (sum(len(r[k]) for r in runs.values()) for k in ("right", "wrong"))
-    accepted = [r for r in runs.values() if r["state"] == "accepted"]
-    print(f"\nSUCCESSES: {len(goods)} marked by the owner, {right} of {right + wrong} steps right the first time and within their cost, {sum(not r['owner'] for r in accepted)} of {len(accepted)} accepted runs without the owner stepping in")
-    for i, m in goods.items():
-        at, s = (m.get("where") or [m["session"], m["at"]])[::-1]
-        print(f"{i} {m['state']}, {'kind ' + m['kind'] if m['kind'] else 'no kind'}, {short(at)} {s}: {m['text']}")
-        for k in ("quote", "when", "method", "instead"):
-            if m.get(k):
-                print(f"  {k}: {m[k]}")
-    for run, r in runs.items():
-        print(f"{run} {r['state']}, {short(r['at'])} {r['lead']}, the owner stepped in {r['owner']} times; right: {', '.join(r['right']) or 'none'}" + (f"; not: {', '.join(r['wrong'])}" if r["wrong"] else ""))
-    print(f"\nPLACES: {len(chosen)}, {sum(len(journal.excerpt(path[s], at, cfg)) for _, at, s, _ in chosen)} characters")
-    for g, at, s, text in chosen:
-        print(f"{short(at)} {s[:8]} {g}: {text}")
 
 
 def cut(cfg, folder, names, start, end):
@@ -214,7 +399,7 @@ def read(cfg, name, at):
     print(journal.excerpt(paths[0], at, cfg), end="")
 
 
-def proposal(cfg, kind):
+def proposal(h, group):
     """The proposal on stdin, once it names its situation, what it was held against, and rests on more than one case or on the owner's word."""
     try:
         o = json.load(sys.stdin)
@@ -223,37 +408,122 @@ def proposal(cfg, kind):
     texts = (*PROPOSAL, "owner") if isinstance(o, dict) and "owner" in o else PROPOSAL
     if not isinstance(o, dict) or set(o) != {*texts, "breaks"} or not all(isinstance(o[k], str) and o[k].strip() for k in texts) or not isinstance(o["breaks"], list):
         sys.exit("miss-review: the object needs " + ", ".join(PROPOSAL) + ", all non-empty, and the list breaks")
-    goods, runs = successes(cfg)
-    known = [*goods, *(n for n, r in runs.items() if r["right"] or r["state"] == "accepted" and not r["owner"])]
+    known = [*(i for i, m in h.marks.items() if m["event"] == "good"), *(n for n, r in successes(h.cfg).items() if r["right"] or r["state"] == "accepted" and not r["owner"])]
     if any(b not in known for b in o["breaks"]):
         sys.exit(f"miss-review: breaks names the successes it would have broken, out of: {' '.join(known) or 'none yet'}")
     if "owner" in o:
-        words, paths = journal.flat(o["owner"]), journal.transcripts(cfg, [os.environ.get("CLAUDE_CODE_SESSION_ID") or "-"])
-        if len(words) < cfg["miss"]["quote_chars"] or not any(who == "OWNER" and words in journal.flat(text) for p in paths for _, who, text in journal.entries(p)):
-            sys.exit(f"miss-review: these are not the owner's words in this session, or fewer than {cfg['miss']['quote_chars']} characters")
-    elif len(seen(cfg, kind)) < cfg["review"]["sessions"]:
-        sys.exit(f"miss-review: {kind} was seen in {len(seen(cfg, kind))} of the {cfg['review']['sessions']} sessions a proposal needs; it stays an example unless the owner asks for a rule")
+        said(h.cfg, o["owner"], h.review["at"])
+    elif not h.ready(group):
+        sys.exit(f"miss-review: {group} was seen in {len(h.seen(group))} of the {h.cfg['review']['sessions']} sessions a proposal needs; it stays an example unless the owner asks for a rule")
     return {**o, "text": f"When {o['when']}: {o['do']}, instead of {o['instead']}. Not tried: {o['untried']}"}
+
+
+def fix(h, group, state, words):
+    if group not in h.groups():
+        sys.exit(f"miss-review: no marks in a group {group}")
+    if state in ("on", "off"):
+        c = (h.corrections(group, *(("agreed", "off") if state == "on" else ("on",))) or [None])[-1]
+        if not c:
+            sys.exit(f"miss-review: {group} has no correction that is {'agreed' if state == 'on' else 'on'}")
+        record(h.cfg, event="fix", kind=group, state=state, id=c["id"], words=said(h.cfg, words, c["steps"][-1][1]))
+    elif not h.shown or h.shown["kind"] != group:
+        sys.exit(f"miss-review: {group} is not the group under discussion; " + h.then())
+    elif state == "proposed":
+        record(h.cfg, event="fix", kind=group, state=state, **proposal(h, group))
+    elif state == "later":
+        record(h.cfg, event="later", kind=group, words=said(h.cfg, words, h.shown["at"]))
+        return print(f"{group}: put off\n" + History(h.cfg).then())
+    else:
+        c = next((c for c in reversed(h.corrections(group, "proposed")) if c["n"] > h.shown["n"]), None)
+        if not c:
+            sys.exit(f"miss-review: nothing was proposed for {group} in this discussion")
+        record(h.cfg, event="fix", kind=group, state=state, id=c["id"], words=said(h.cfg, words, c["steps"][-1][1]))
+    h = History(h.cfg)
+    show_fix(h, next(x for x in reversed(h.corrections(group)) if x["steps"][-1][0] == state))
+    if state in ("agreed", "declined"):
+        print(h.then())
+
+
+def resume(cfg, session):
+    """For the hook: where the review of this session stands, after a compaction took it out of the context."""
+    h = History(cfg)
+    return "A miss-review is open in this session, led by the skill of that name. " + h.then() if h.review and h.review.get("session") == session else ""
+
+
+def running(cfg):
+    """For the hook: the corrections that are on, so that a return is linked when it is marked."""
+    h = History(cfg)
+    rows = [f"- {c['kind']}: when {c['when']}" for c in h.fixes if c["steps"][-1][0] == "on" and c.get("when")]
+    return "Corrections are on for the groups below. If this mistake is one of them, say so to the owner and record it after the finding: miss-review kind <group> <id>\n" + "\n".join(rows) if rows else ""
+
+
+def options(cfg, args):
+    last = History(cfg).since
+    days = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=cfg["review"]["days"])
+    span, names, args = {"--from": last or days.isoformat(), "--to": now()}, [], list(args)
+    while args:
+        a = args.pop(0)
+        if a in span and args:
+            span[a] = args.pop(0)
+        elif a.startswith("-"):
+            sys.exit(__doc__)
+        else:
+            names.append(a)
+    return names, span["--from"], span["--to"]
 
 
 def main(argv):
     with open(journal.CONFIG, encoding="utf-8") as f:
         cfg = json.load(f)
     command, args = (argv or [""])[0], argv[1:]
-    if command == "list" or command == "cut" and args:
-        folder = args.pop(0) if command == "cut" else None
-        last = [e["at"] for e in journal.stored(cfg["corrections"]) if e["event"] == "done"]
-        days = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=cfg["review"]["days"])
-        span, names = {"--from": last[-1] if last else days.isoformat(), "--to": now()}, []
-        while args:
-            a = args.pop(0)
-            if a in span and args:
-                span[a] = args.pop(0)
-            elif a.startswith("-"):
-                sys.exit(__doc__)
-            else:
-                names.append(a)
-        cut(cfg, folder, names, span["--from"], span["--to"]) if folder else show(cfg, names, span["--from"], span["--to"])
+    h = History(cfg)
+    known = lambda ids: (lambda bad: sys.exit(f"miss-review: no mark {', '.join(bad)}, or it was withdrawn") if bad else ids)([i for i in ids if i not in h.marks])
+    if command == "start" and not args:
+        start(cfg)
+    elif command == "table" and not args:
+        table(h)
+        print("\n" + h.then())
+    elif command == "show" and len(args) == 1:
+        show(h, args[0])
+    elif command == "next" and len(args) < 2:
+        following(h, *(args or [None]))
+    elif command == "kind" and len(args) > 1:
+        name, ids = args[0], known(args[1:])
+        if not re.fullmatch(r"[a-z][a-z0-9-]+", name) or re.fullmatch(r"[cgm]\d+", name) or name in (*h.lists(), "successes"):
+            sys.exit("miss-review: a group is named like reports-unchecked, and not like a mark, a correction or a list")
+        moved = [i for i in ids if h.put.get(i, (0, 0, None))[2] != name]
+        if moved:
+            record(cfg, event="kind", kind=name, misses=moved)
+        print(f"{name}: {' '.join(History(cfg).of(name))}")
+    elif command == "single" and args:
+        record(cfg, event="single", marks=known(args))
+        print(f"single: {' '.join(args)}")
+    elif command == "close" and len(args) > 1:
+        record(cfg, event="closed", marks=known(args[:-1]), words=said(cfg, args[-1], (h.review or sys.exit("miss-review: " + h.then()))["at"]))
+        print(f"closed: {' '.join(args[:-1])}")
+    elif command == "caused" and len(args) == 4 and args[2].strip():
+        c, i = next((c for c in h.fixes if c["id"] == args[0]), None), known([args[1]])[0]
+        if not c or not any(after(h.marks[i]["made"], a) for a, _ in h.spans(c)):
+            sys.exit(f"miss-review: no correction {args[0]} was on before {i} was made")
+        if i in h.returned(c):
+            sys.exit(f"miss-review: {i} is of the group {c['kind']} itself, so it is a return and stands there already")
+        record(cfg, event="caused", fix=c["id"], mark=i, how=args[2].strip(), words=said(cfg, args[3], h.marks[i]["at"]))
+        print(f"{c['id']} caused {i}; the group {c['kind']} comes up again")
+    elif command == "fix" and (len(args) == 2 and args[1] == "proposed" or len(args) == 3 and args[1] in ("agreed", "declined", "later", "on", "off")):
+        fix(h, args[0], args[1], (args + [""])[2])
+    elif command == "done" and not args:
+        if not h.review or h.shown or h.pending() or h.lists()["unsorted"][1]:
+            sys.exit("miss-review: " + h.then())
+        record(cfg, event="done")
+        print("the review is closed; marks made from now on are new in the next one")
+    elif command == "places":
+        every, chosen = select(cfg, *options(cfg, args))
+        path = {session_of(p): p for p in every}
+        print(f"PLACES: {len(chosen)}, {sum(len(journal.excerpt(path[s], at, cfg)) for _, at, s, _ in chosen)} characters")
+        for g, at, s, text in chosen:
+            print(f"{short(at)} {s[:8]} {g}: {text}")
+    elif command == "cut" and args:
+        cut(cfg, args[0], *options(cfg, args[1:]))
     elif command == "check" and len(args) > 1:
         return check(cfg, *args)
     elif command == "read" and len(args) == 2:
@@ -263,26 +533,6 @@ def main(argv):
         if not m or not m.get("excerpt"):
             sys.exit(f"miss-review: {args[0]} " + ("was not explained, nothing is kept" if m else "is no mark"))
         print(m["excerpt"], end="")
-    elif command == "kind" and len(args) > 1:
-        name, ids = args[0], args[1:]
-        unknown = [i for i in ids if i not in marks(cfg)]
-        if unknown or not re.fullmatch(r"[a-z][a-z0-9-]+", name):
-            sys.exit("miss-review: " + (f"no mark {', '.join(unknown)}, or it was withdrawn" if unknown else "a kind is named like reports-unchecked"))
-        record(cfg, event="kind", kind=name, misses=ids)
-        print(f"{name}: {' '.join(i for i, m in marks(cfg).items() if m['kind'] == name)}")
-    elif command == "fix" and len(args) == 2 and args[1] in ("proposed", *STATES):
-        name, state = args
-        if not any(m["kind"] == name for m in marks(cfg).values()):
-            sys.exit(f"miss-review: no marks of the kind {name}")
-        if state != "proposed" and not fixes(cfg).get(name):
-            sys.exit(f"miss-review: nothing was proposed for {name}")
-        if state == "on" and not fixes(cfg)[name].get("when"):
-            sys.exit(f"miss-review: the correction of {name} names no situation; propose it anew")
-        record(cfg, event="fix", kind=name, state=state, **(proposal(cfg, name) if state == "proposed" else {}))
-        print(f"{name}: {state}, {fixes(cfg)[name]['text']}")
-    elif command == "done" and not args:
-        record(cfg, event="done")
-        print("the next list starts here")
     else:
         sys.exit(__doc__)
 
