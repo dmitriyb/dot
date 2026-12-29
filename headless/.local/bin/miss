@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """Mistakes marked while they are fresh. The owner writes `miss: what was wrong` in any message, choice dialog or refusal; a hook records it, and the turn does not end before it is explained.
+`good: what was done well` is recorded the same way, as a method to repeat. Only the owner marks one: the model's own opinion of its work is no evidence.
 
-miss explain <id> < object    the model's finding on an owner's miss, or its dispute; the quote must stand in the transcript, and the conversation around it is kept with the miss
+miss explain <id> < object    the model's finding on an owner's mark, or its dispute; the quote must stand in the transcript, and the conversation around it is kept with the mark
 miss self < object            a mistake the model found itself; the same object with "text"
-miss list [--all]             the misses of this session, or of all
+miss list [--all]             the marks of this session, or of all
 miss hook                     for UserPromptSubmit, Stop and SessionStart; never fails the session
-Only the owner can withdraw one, by writing `miss cancel` or `miss отмена`, with an id or for the last one."""
-import datetime, fcntl, glob, importlib.machinery, importlib.util, json, os, re, sys
+Only the owner can withdraw one, by writing `miss cancel`, `miss отмена` or `good cancel`, with an id or for the last one."""
+import collections, datetime, fcntl, glob, importlib.machinery, importlib.util, json, os, re, sys
 
 sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.realpath(__file__))
@@ -14,9 +15,11 @@ _spec = importlib.util.spec_from_loader("journal", importlib.machinery.SourceFil
 journal = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(journal)
 
-START = r"(?im)(?:^|(?<=[.!?…)]))[ \t]*(?:miss|мисс)"
+START = r"(?im)(?:^|(?<=[.!?…)]))[ \t]*(miss|мисс|good|гуд)"
 MARK = re.compile(START + r"(?:[ \t]*:[ \t]*([^\n]*)|[ \t]*$)")
-CANCEL = re.compile(START + r"[ \t]*:?[ \t]+(?:cancel|отмена)\b[ \t]*(m\d+)?")
+CANCEL = re.compile(START + r"[ \t]*:?[ \t]+(?:cancel|отмена)\b[ \t]*([mg]\d+)?")
+SORT = {"good": "good", "гуд": "good"}
+FINDING = {"miss": ("when", "cause", "affected", "check"), "good": ("when", "method", "instead")}
 NOT_OWNER = re.compile(r"\s*(?:Another Claude session sent|<cross-session-message|<agent-message|<task-notification>|\[SYSTEM NOTIFICATION)")
 flat = journal.flat
 plain = lambda s: flat(re.sub(r"[*_`]", "", s))
@@ -35,7 +38,7 @@ def own_words(path, until):
 
 
 def marks(text, transcript, until):
-    """(marked texts, cancelled ids or None for the last). Pasted text, code and quoted lines hold other people's words.
+    """([(miss or good, text)], [(miss or good, cancelled id or None for the last)]). `good` alone on a line is an ordinary word and marks nothing. Pasted text, code and quoted lines hold other people's words.
     So does a reply of the assistant copied before `<-`: copying drops the backticks, and a line about `miss:` starts like a mark."""
     text = re.sub(r"(?s)<pasted_content.*?(?:</pasted_content[^>]*>|\Z)|```.*?(?:```|\Z)|`[^`\n]*`", " ", text)
     text = re.sub(r"(?m)^\s*>.*$", "", text)
@@ -43,8 +46,9 @@ def marks(text, transcript, until):
         end = text.find("<-", m.end())
         if end >= 0 and os.path.exists(transcript) and any(plain(text[m.start():end]) in plain(s) for _, s in own_words(transcript, until)):
             text = text[:m.start()] + text[end:]
-    cancelled = [m[1] for m in CANCEL.finditer(text)]
-    return [(m[1] or "").strip() for m in MARK.finditer(CANCEL.sub(" ", text))], cancelled
+    sort = lambda m: SORT.get(m[1].lower(), "miss")
+    cancelled = [(sort(m), m[2]) for m in CANCEL.finditer(text)]
+    return [(sort(m), (m[2] or "").strip()) for m in MARK.finditer(CANCEL.sub(" ", text)) if m[2] is not None or sort(m) == "miss"], cancelled
 
 
 def typed(result):
@@ -68,7 +72,7 @@ def refusal(d):
 
 
 class Log:
-    """The log under its lock, so that hooks of several sessions do not give two misses one id."""
+    """The log under its lock, so that hooks of several sessions do not give two marks one id."""
 
     def __init__(self, cfg):
         self.cfg = cfg
@@ -77,36 +81,36 @@ class Log:
         os.makedirs(os.path.dirname(self.cfg["misses"]), exist_ok=True)
         self.f = open(self.cfg["misses"], "a", encoding="utf-8")
         fcntl.flock(self.f, fcntl.LOCK_EX)
-        self.count = sum(e["event"] == "miss" for e in journal.stored(self.cfg["misses"]))
+        self.count = collections.Counter(e["event"] for e in journal.stored(self.cfg["misses"]))
         return self
 
     def __exit__(self, *_):
         self.f.close()
 
     def add(self, event, id=None, at=None, **k):
-        if event == "miss":
-            self.count += 1
-            id = f"m{self.count}"
+        if event in FINDING:
+            self.count[event] += 1
+            id = f"{event[0]}{self.count[event]}"
         at = at or datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="milliseconds")
         self.f.write(json.dumps({"event": event, "id": id, "at": at, **k}, ensure_ascii=False) + "\n")
         self.f.flush()
         return id
 
     def session(self, name):
-        return [m for m in journal.misses(self.cfg).values() if m["session"] == name]
+        return [m for m in journal.marked(self.cfg).values() if m["session"] == name]
 
 
 def cancel(log, session, ids, at):
     """`the last one` is counted from the message's time, so reading the same message again withdraws nothing more."""
-    for i in ids:
-        before = [m for m in log.session(session) if m["by"] == "owner" and journal.moment(m["at"]) < journal.moment(at)]
-        target = journal.misses(log.cfg).get(i) if i else before[-1] if before else None
+    for sort, i in ids:
+        before = [m for m in log.session(session) if m["by"] == "owner" and m["event"] == sort and journal.moment(m["at"]) < journal.moment(at)]
+        target = journal.marked(log.cfg).get(i.lower()) if i else before[-1] if before else None
         if target and target["state"] != "withdrawn":
             log.add("withdrawn", target["id"])
 
 
 def sync(log, session, transcript):
-    """Settle the session's misses by its transcript, which alone says who wrote a message; one typed while the model worked, or into a choice dialog or a refusal, is found only here."""
+    """Settle the session's marks by its transcript, which alone says who wrote a message; one typed while the model worked, or into a choice dialog or a refusal, is found only here."""
     ends = [e["pos"] for e in journal.stored(journal.journal_path(transcript, log.cfg)) if e["kind"] == "turn_end"]
     mine = log.session(session)
     known = {m.get("ref") for m in mine}
@@ -130,28 +134,31 @@ def sync(log, session, transcript):
                 log.add("void", m["id"])
             continue
         texts, cancelled = marks(journal.text_of(content or att.get("prompt")) if words is None else words, transcript, d["timestamp"])
-        for t in texts:
-            old = next((m for m in same or waiting if m["text"] == t), None)
+        for sort, t in texts:
+            old = next((m for m in same or waiting if (m["event"], m["text"]) == (sort, t)), None)
             if old:
                 waiting = [m for m in waiting if m is not old]
                 same = [m for m in same if m is not old]
                 log.add("ref", old["id"], ref=d["uuid"])
             else:
-                log.add("miss", at=d.get("timestamp"), session=session, by="owner", text=t, ref=d["uuid"])
+                log.add(sort, at=d.get("timestamp"), session=session, by="owner", text=t, ref=d["uuid"])
         if cancelled and (att or words is not None):
             cancel(log, session, cancelled, d["timestamp"])
 
 
 def task(cfg, m, transcript):
-    with open(os.path.join(os.path.dirname(os.path.realpath(journal.CONFIG)), "miss.md"), encoding="utf-8") as f:
+    with open(os.path.join(os.path.dirname(os.path.realpath(journal.CONFIG)), m["event"] + ".md"), encoding="utf-8") as f:
         return f.read().format(id=m["id"], text=m["text"] or "(no words; look at your last reply first)", transcript=transcript)
 
 
 def recall(cfg, mine):
-    rows = [f"- {m['id']} ({m['state']}) {m['text']}" + (f" Cause: {m['cause']}" if m.get("cause") else "") for m in mine if m["state"] != "withdrawn"]
-    while len(rows) > 1 and len("\n".join(rows)) > cfg["miss"]["recall_chars"]:
-        rows.pop(0)
-    return "Mistakes marked in this session, do not repeat them:\n" + "\n".join(rows)[:cfg["miss"]["recall_chars"]] if rows else ""
+    parts = []
+    for sort, title, key in (("miss", "Mistakes marked in this session, do not repeat them:", "cause"), ("good", "Marked by the owner as done well in this session, do it again where it fits:", "method")):
+        rows = [f"- {m['id']} ({m['state']}) {m['text']}" + "".join(f" {k.capitalize()}: {m[k]}" for k in ("when", key) if m.get(k)) for m in mine if m["event"] == sort and m["state"] != "withdrawn"]
+        while len(rows) > 1 and len("\n".join(rows)) > cfg["miss"]["recall_chars"]:
+            rows.pop(0)
+        parts += [title + "\n" + "\n".join(rows)[:cfg["miss"]["recall_chars"]]] if rows else []
+    return "\n\n".join(parts)
 
 
 def hook(cfg, d):
@@ -163,7 +170,7 @@ def hook(cfg, d):
             prompt, now = d.get("prompt") or "", datetime.datetime.now(datetime.timezone.utc).isoformat()
             texts, cancelled = ([], []) if NOT_OWNER.match(prompt) else marks(prompt, transcript, now)
             cancel(log, session, cancelled, now)
-            new = [log.add("miss", session=session, by="owner", text=t, prompt=d.get("prompt_id")) for t in texts]
+            new = [log.add(sort, session=session, by="owner", text=t, prompt=d.get("prompt_id")) for sort, t in texts]
             text = "\n".join(task(cfg, m, transcript) for m in log.session(session) if m["id"] in new)
         elif event == "Stop":
             sync(log, session, transcript)
@@ -196,13 +203,13 @@ def record(cfg, id):
         o = json.load(sys.stdin)
     except ValueError as e:
         sys.exit(f"miss: not a JSON object: {e}")
-    need = ("quote", "dispute") if isinstance(o, dict) and "dispute" in o and id else ("quote", "cause", "affected", "check") + (() if id else ("text",))
+    need = ("quote", "dispute") if isinstance(o, dict) and "dispute" in o and id else ("quote", *FINDING["good" if (id or "").startswith("g") else "miss"]) + (() if id else ("text",))
     if not isinstance(o, dict) or set(o) - {"session"} != set(need) or not all(isinstance(v, str) and v.strip() for v in o.values()):
         sys.exit("miss: the object needs exactly " + ", ".join(need) + ", all non-empty")
     with Log(cfg) as log:
-        m = journal.misses(cfg).get(id) if id else None
+        m = journal.marked(cfg).get(id) if id else None
         if id and (not m or m["by"] != "owner"):
-            sys.exit(f"miss: no owner's miss {id}")
+            sys.exit(f"miss: no owner's mark {id}")
         if id and m["state"] == "withdrawn":
             sys.exit(f"miss: the owner withdrew {id}")
         session = m["session"] if id else os.environ.get("CLAUDE_CODE_SESSION_ID") or sys.exit("miss: no session")
@@ -210,7 +217,7 @@ def record(cfg, id):
         quote = flat(o["quote"])
         where = place(cfg, o.get("session") or session, quote, until) if len(quote) >= cfg["miss"]["quote_chars"] else None
         if not where:
-            sys.exit(f"miss: the quote is shorter than {cfg['miss']['quote_chars']} characters or not among the assistant's own words and commands before the miss; copy it exactly")
+            sys.exit(f"miss: the quote is shorter than {cfg['miss']['quote_chars']} characters or not among the assistant's own words and commands before the mark; copy it exactly")
         id = id or log.add("miss", session=session, by="agent", text=o["text"])
         log.add("disputed" if "dispute" in o else "explained", id, where=[os.path.basename(where[0])[:-6], where[1]], **{k: v for k, v in o.items() if k not in ("text", "session")}, excerpt=journal.excerpt(*where, cfg, quote))
     print(f"{id}: {'disputed; only the owner can withdraw it' if 'dispute' in o else 'explained'}, made {where[1][:16].replace('T', ' ')} UTC")
@@ -236,10 +243,9 @@ def main(argv):
         cfg = json.load(f)
     if argv[0] != "list":
         return record(cfg, argv[1] if argv[0] == "explain" else None)
-    for m in journal.misses(cfg).values():
+    for m in journal.marked(cfg).values():
         if len(argv) == 2 or m["session"] == os.environ.get("CLAUDE_CODE_SESSION_ID"):
-            print(f"{m['id']:5} {(m.get('where') or [0, m['at']])[1][:16].replace('T', ' ')} {m['by']:5} {m['state']:9} {m['text']}" + (f"\n      cause: {m['cause']}\n      check: {m['check']}" if m.get("cause") else "")
-                  + (f"\n      dispute: {m['dispute']}" if m.get("dispute") else ""))
+            print(f"{m['id']:5} {(m.get('where') or [0, m['at']])[1][:16].replace('T', ' ')} {m['by']:5} {m['state']:9} {m['text']}" + "".join(f"\n      {k}: {m[k]}" for k in ("when", "cause", "check", "method", "instead", "dispute") if m.get(k)))
 
 
 if __name__ == "__main__":

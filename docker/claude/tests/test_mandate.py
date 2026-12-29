@@ -316,6 +316,71 @@ def before(tmp):
     check("the final report has it too", "ALREADY PASSED" in w.run("mandate", "accept", "demo")[1], True)
 
 
+def right(tmp):
+    """What counts as done right, read from the records by miss-review."""
+    code = "import importlib.machinery as m, importlib.util as u, json, sys\ns = u.spec_from_loader('x', m.SourceFileLoader('x', sys.argv[1] + '/bin/mandate'))\nx = u.module_from_spec(s)\ns.loader.exec_module(x)\nr = x.successes(json.load(open(sys.argv[1] + '/journal.json')), 'demo')\nprint(json.dumps([r['right'], r['wrong'], r['state'], r['owner']]))"
+
+    def seen(w):
+        r = subprocess.run([sys.executable, "-B", "-c", code, w.root], capture_output=True, text=True, env={**os.environ, "JOURNAL_CONFIG": w.root + "/journal.json"})
+        return json.loads(r.stdout) if r.stdout else r.stderr[-300:]
+
+    w = World(tmp, "right")
+    check("nothing is done yet", seen(w), [[], [], "activated", 0])
+    w.run("progress", "open", "demo", "one"), w.spends(1)
+    check("nor when a step is only open", seen(w), [[], [], "activated", 0])
+    w.done("one")
+    check("a first check at exactly its cost is right", seen(w), [["one"], [], "activated", 0])
+    w.run("progress", "open", "demo", "two"), w.spends(2.1), w.done("two")
+    check("one over its cost is not", seen(w)[:2], [["one"], ["two"]])
+    w.run("mandate", "accept", "demo")
+    check("an accepted run nobody stepped into", seen(w)[2:], ["accepted", 0])
+    w.asks("thanks", 1)
+    check("a word after the end is no step in", seen(w)[3], 0)
+    w = World(tmp, "one after another")
+    w.run("progress", "open", "demo", "one"), w.spends(1), w.done("one"), w.run("progress", "open", "demo", "two"), w.spends(2), w.done("two")
+    check("each step is held to its own cost", seen(w)[:2], [["one", "two"], []])
+    w.run("progress", "open", "demo", "one"), w.spends(5), w.done("one")
+    check("a finished step looked at again stays as it was", seen(w)[:2], [["one", "two"], []])
+    w = World(tmp, "looked at before")
+    w.run("progress", "check", "demo", "one")
+    check("a check of a step nobody began shows nothing", seen(w)[:2], [[], []])
+    w.done("one")
+    check("nor does it count against the step", seen(w)[:2], [["one"], []])
+    w = World(tmp, "wrong at first")
+    w.run("progress", "open", "demo", "one"), w.run("progress", "check", "demo", "one"), w.done("one")
+    check("a step whose first check failed", seen(w)[:2], [[], ["one"]])
+    w.run("progress", "open", "demo", "two"), w.run("progress", "check", "demo", "two")
+    check("one that has only failed", seen(w)[:2], [[], ["one", "two"]])
+    w = World(tmp, "there before")
+    w.write("work/out/one", "x"), w.done("one")
+    check("one that passed before the work shows nothing", seen(w)[:2], [[], []])
+    w = World(tmp, "raised later")
+    one, two = w.mandate["steps"]
+    w.run("progress", "start", w.plan({**one, "mtok": 1.5}, two), "a like step took so much")
+    w.run("progress", "open", "demo", "one"), w.spends(1.4), w.done("one")
+    check("a cost corrected before the step holds", seen(w)[:2], [["one"], []])
+    w.run("progress", "open", "demo", "two"), w.spends(3), w.run("progress", "start", w.plan({**one, "mtok": 1.5}, {**two, "mtok": 4}), "it took more"), w.done("two")
+    check("one corrected after it began does not", seen(w)[:2], [["one"], ["two"]])
+    w = World(tmp, "side by side")
+    w.run("progress", "open", "demo", "one"), w.run("progress", "open", "demo", "two"), w.spends(2.5), w.done("one")
+    check("steps that run together share their cost", seen(w)[:2], [["one"], []])
+    w = World(tmp, "the owner's step", on=False)
+    w.owner("on", w.file(steps=[w.mandate["steps"][0], {**w.mandate["steps"][1], "agents": []}]), show=False)
+    w.done("one"), w.run("progress", "open", "demo", "two"), w.run("progress", "check", "demo", "two"), w.run("progress", "wait", "demo", "write two"), w.line("user", message={"content": "<bash-input>touch two</bash-input>"}), w.done("two")
+    check("a step that waited for the owner is not the agent's", seen(w), [["one"], [], "activated", 0])
+    w.asks("and faster please")
+    check("a word nobody waited for is a step in", seen(w)[3], 1)
+    w.line("user", message={"content": [{"type": "text", "text": "[Request interrupted by user]"}]})
+    check("so is an interruption", seen(w)[3], 2)
+    w = World(tmp, "waits with agents")
+    w.run("progress", "open", "demo", "one"), w.run("progress", "check", "demo", "one"), w.run("progress", "wait", "demo", "a key"), w.done("one")
+    check("a wait does not excuse a step with agents", seen(w)[:2], [[], ["one"]])
+    w = World(tmp, "without a mandate", on=False)
+    w.run("progress", "start", w.write("plan.json", json.dumps({"run": "demo", "dir": w.root + "/work", "steps": [{k: v for k, v in s.items() if k not in ("mtok", "agents")} for s in w.mandate["steps"]]})))
+    w.done("one"), w.run("progress", "open", "demo", "two"), w.run("progress", "check", "demo", "two")
+    check("a run without a mandate has no costs to keep", seen(w), [["one"], ["two"], "without a mandate", 0])
+
+
 def core(tmp):
     w = World(tmp, "core")
     one, two = w.mandate["steps"]
@@ -676,7 +741,7 @@ def night(tmp):
 with tempfile.TemporaryDirectory() as tmp:
     os.environ.pop("CLAUDE_CODE_SESSION_ID", None)
     with ThreadPoolExecutor(4) as pool:
-        for part in [pool.submit(f, tmp) for f in (files, owners, places, interrupted, before, core, roles, turns, money, watching, night)]:
+        for part in [pool.submit(f, tmp) for f in (files, owners, places, interrupted, before, right, core, roles, turns, money, watching, night)]:
             part.result()
 
 print(f"{len(checks) - len(bad)} of {len(checks)} checks pass")

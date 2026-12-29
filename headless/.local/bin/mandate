@@ -194,6 +194,55 @@ def spend(cfg, run, events):
     return out
 
 
+def slices(events, rows):
+    """(event, tokens, steps) of every finished step: what was spent since the one finished before it, and the steps that were open meanwhile, itself included."""
+    since, open_ = next((e["at"] for e in events if e["event"] == "activated"), ""), set()
+    for e in events:
+        if e["event"] == "open":
+            open_.add(e["step"])
+        elif e["event"] == "done":
+            yield e, sum(n for at, n in rows.items() if exact(since) < at <= exact(e["at"])) / 1e6, open_ | {e["step"]}
+            open_.discard(e["step"])
+            since = e["at"]
+
+
+def successes(cfg, run):
+    """What went right, by the records alone: {"right", "wrong": step names, "state", "at", "lead", "owner": how often the owner stepped in}.
+    A step is right when its first check passed for no more than the cost it was begun at. One that passed before it was begun, or a step without agents that waited for the owner, shows nothing about the work."""
+    plan, events = progress.load(os.path.join(folder(cfg, run), "plan.json")), progress.history(cfg, run)
+    ends = [e for e in events if e["event"] in ENDS]
+    rows = spend(cfg, run, events) if ends else {}
+    cost = {s["name"]: s.get("mtok") for s in plan["steps"]}
+
+    def price(name, at):
+        return next((e["costs"][name][0] for e in events if e["at"] > at and name in e.get("costs", {})), cost.get(name)) or 0
+
+    out = {"right": [], "wrong": [], "state": ends[-1]["event"] if ends else "without a mandate", "at": events[-1]["at"], "lead": events[-1]["session"], "owner": 0}
+    spent = {}
+    for done, took, together in slices(events, rows):
+        spent.setdefault(done["step"], (took, together))
+    for step in plan["steps"]:
+        name = step["name"]
+        begun = next((i for i, e in enumerate(events) if e["event"] == "open" and e["step"] == name), None)
+        checked = next((i for i, e in enumerate(events) if e["event"] in ("done", "failed") and e["step"] == name and begun is not None and i > begun), None)
+        if checked is None or events[begun].get("passed_before"):
+            continue
+        ended = next((i for i, e in enumerate(events) if e["event"] == "done" and e["step"] == name and i > begun), len(events))
+        if not step.get("agents") and any(e["event"] == "waiting for the owner" for e in events[begun:ended]):
+            continue
+        took, together = spent.get(name, (0, set()))
+        within = took <= sum(price(n, events[begun]["at"]) for n in together)
+        out["right" if events[checked]["event"] == "done" and within else "wrong"].append(name)
+    if ends:
+        first, last = journal.moment(ends[0]["at"]), journal.moment(ends[-1]["at"])
+        for lead in {e["session"] for e in events if e["event"] == "activated"}:
+            for word in owner_events(cfg, lead, ("owner", "interrupt")):
+                at = journal.moment(word["at"])
+                before = [e["event"] for e in events if journal.moment(e["at"]) < at and e["event"] not in ("held", "stuck", "alarm")]
+                out["owner"] += first < at and (ends[-1]["event"] == "activated" or at < last) and before[-1] != "waiting for the owner"
+    return out
+
+
 def standing(cfg, run):
     """Everything `next`, the hooks and `watch` decide by, derived from the log, the plan and the transcripts."""
     m, plan, events = progress.load(os.path.join(folder(cfg, run), "mandate.json")), progress.load(os.path.join(folder(cfg, run), "plan.json")), progress.history(cfg, run)
@@ -204,12 +253,10 @@ def standing(cfg, run):
     begun = [n for n, s in states.items() if s in ("open", "failed")]
     current = begun or [n for n, s in states.items() if not s][:1]
     slice_ = sum(n for at, n in rows.items() if at > exact(marks[-1])) / 1e6 if marks else 0
-    after, dear, turns = collections.Counter(), None, [next((e for e in events if e["event"] == "activated"), None)] + [e for e in events if e["event"] == "done"]
-    for since, done in zip(turns, turns[1:]):
-        took = sum(n for at, n in rows.items() if exact(since["at"]) < at <= exact(done["at"])) / 1e6
+    after, dear = collections.Counter(), None
+    for done, took, together in slices(events, rows):
         after[done["step"]] += took
-        beside_it = {e["step"] for e in events[:events.index(done)] if e["event"] == "open"} - {e["step"] for e in events[:events.index(done)] if e["event"] == "done"}
-        share = sum(cost.get(n, 0) for n in beside_it | {done["step"]})
+        share = sum(cost.get(n, 0) for n in together)
         dear = (done["step"], took, share) if share and took / share >= cfg["mandate"]["alarm"] else None
     planned = sum(cost[n] for n in current)
     waits = [e for e in events if e["event"] == "waiting for the owner"]

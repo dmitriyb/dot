@@ -1,24 +1,28 @@
 #!/usr/bin/env python3
 """What the miss-review skill reads and records. Everything it prints stays on this machine: it holds the owner's words.
 
-miss-review list [--from T] [--to T] [<session or project>...]   corrections, marks, and the places the journal points at; names limit the places only
+miss-review list [--from T] [--to T] [<session or project>...]   corrections, marks, successes, and the places the journal points at; names limit the places only
 miss-review cut <folder> [the same options]                      every place in a file of its own, for one reader each
 miss-review check <folder> <run>...                              the readers' answers, from the folders of the workflow's runs, a later answer winning; exit 1 while a place is unread
 miss-review read <session> <time>                                the conversation around one place
-miss-review read <miss>                                          the conversation kept with a miss when it was explained
-miss-review kind <name> <miss>...                                these misses are the same mistake
-miss-review fix <name> proposed|declined|on|off [<text>]         the correction of a kind; `on` from the moment it runs in sessions
+miss-review read <mark>                                          the conversation kept with a mark when it was explained
+miss-review kind <name> <mark>...                                one rule would have stopped these misses and repeats these methods
+miss-review fix <name> proposed < object                         a proposal: {"when": the situation, "do", "instead", "untried": where nobody has seen it work, "breaks": [successes it would have broken]}
+miss-review fix <name> declined|on|off                           what became of it; `on` from the moment it runs in sessions
 miss-review done                                                 the next list starts where this one ended
+A mark is an example. A proposal needs marks of its kind from several sessions, or "owner": the owner's words in this session that ask for a rule after one case.
 Times are UTC. Without --from the list starts after the last review."""
-import datetime, fcntl, importlib.machinery, importlib.util, json, os, re, sys
+import datetime, fcntl, glob, importlib.machinery, importlib.util, json, os, re, sys
 
 sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.realpath(__file__))
-_spec = importlib.util.spec_from_loader("journal", importlib.machinery.SourceFileLoader("journal", os.path.join(HERE, "journal")))
-journal = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(journal)
+_spec = importlib.util.spec_from_loader("mandate", importlib.machinery.SourceFileLoader("mandate", os.path.join(HERE, "mandate")))
+mandate = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(mandate)
+journal = mandate.journal
 
-STATES = ("proposed", "declined", "on", "off")
+STATES = ("declined", "on", "off")
+PROPOSAL = ("when", "do", "instead", "untried")
 now = lambda: datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 short = lambda t: t[:16].replace("T", " ")
 session_of = lambda p: os.path.basename(p)[:-6]
@@ -32,20 +36,37 @@ def record(cfg, **event):
 
 
 def marks(cfg):
-    """{id: miss} without the withdrawn ones; `made` is when the mistake was made, or marked if that is not known."""
+    """{id: miss or good} without the withdrawn ones and disputed praise; `made` is when the work was done, or marked if that is not known."""
     kinds = {i: e["kind"] for e in journal.stored(cfg["corrections"]) if e["event"] == "kind" for i in e["misses"]}
-    return {i: {**m, "kind": kinds.get(i), "made": (m.get("where") or [0, m["at"]])[1]} for i, m in journal.misses(cfg).items() if m["state"] != "withdrawn"}
+    return {i: {**m, "kind": kinds.get(i), "made": (m.get("where") or [0, m["at"]])[1]} for i, m in journal.marked(cfg).items() if m["state"] not in ("withdrawn", *(["disputed"] if m["event"] == "good" else []))}
+
+
+def seen(cfg, kind):
+    """The sessions in which the explained marks of a kind were made. A session stands for a task: that much a script can tell."""
+    return {(m.get("where") or [m["session"]])[0] for m in marks(cfg).values() if m["kind"] == kind and m["state"] == "explained"}
 
 
 def fixes(cfg):
-    """{kind: its correction}: the last state and text, and when it was first and last switched on."""
+    """{kind: its correction}: what was proposed last, its state, and when it was first and last switched on."""
     out = {}
     for e in journal.stored(cfg["corrections"]):
         if e["event"] == "fix":
             old = out.get(e["kind"], {})
             on = {"first_on": old.get("first_on") or e["at"], "last_on": e["at"]} if e["state"] == "on" else {}
-            out[e["kind"]] = {**old, **on, "state": e["state"], "at": e["at"], "text": e.get("text") or old.get("text") or ""}
+            kept = {k: old[k] for k in ("first_on", "last_on") if k in old} if e["state"] == "proposed" else old
+            out[e["kind"]] = {"text": "", "breaks": [], **kept, **on, **e}
     return out
+
+
+def successes(cfg):
+    """({id: the owner's good}, {run: what its records show})."""
+    goods = {i: m for i, m in marks(cfg).items() if m["event"] == "good"}
+    runs = {}
+    for path in sorted(glob.glob(os.path.join(cfg["runs"], "*", "plan.json"))):
+        run = os.path.basename(os.path.dirname(path))
+        if mandate.progress.history(cfg, run):
+            runs[run] = mandate.successes(cfg, run)
+    return goods, runs
 
 
 def rate(made, owner, start, end):
@@ -94,24 +115,40 @@ def show(cfg, names, start, end):
     path = {session_of(p): p for p in every}
     all_marks, corrections = marks(cfg), fixes(cfg)
     owner = [e["at"] for p in every for e in journal.stored(journal.journal_path(p, cfg)) if e["kind"] == "owner" and e.get("at")]
-    first = min((m["made"] for m in all_marks.values() if m["by"] == "owner"), key=journal.moment, default=None)
+    first = {sort: min((m["made"] for m in all_marks.values() if m["by"] == "owner" and m["event"] == sort), key=journal.moment, default=None) for sort in ("miss", "good")}
     print(f"From {short(start)} to {short(end)} UTC\n\nKINDS")
     for kind in sorted({m["kind"] for m in all_marks.values() if m["kind"]}):
         mine = {i: m for i, m in all_marks.items() if m["kind"] == kind}
-        by_owner = [m["made"] for m in mine.values() if m["by"] == "owner"]
-        print(f"{kind}: {len(by_owner)} by the owner, {len(mine) - len(by_owner)} by an agent: {' '.join(mine)}")
+        missed, good = ({i: m for i, m in mine.items() if m["event"] == sort} for sort in ("miss", "good"))
+        by_owner = [m["made"] for m in missed.values() if m["by"] == "owner"]
+        print(f"{kind}: " + "; ".join(([f"{len(by_owner)} by the owner, {len(missed) - len(by_owner)} by an agent: {' '.join(missed)}"] if missed else []) + ([f"done well: {' '.join(good)}"] if good else [])))
         c = corrections.get(kind)
         if c:
-            print(f"  correction {c['state']} since {short(c['at'])}: {c['text']}")
-        if c and c["state"] == "on" and first:
-            print(f"  owner's marks per 100 messages: before {rate(by_owner, owner, first, c['first_on'])}, after {rate(by_owner, owner, c['last_on'], now())}")
+            print(f"  correction {c['state']} since {short(c['at'])}: {c['text']}" + (f"\n  would break: {' '.join(c['breaks'])}" if c["breaks"] else ""))
+            n = len(seen(cfg, kind))
+            print(f"  seen in {n} session{'s' * (n != 1)}" + (f"; the owner asked for it: {c['owner']}" if c.get("owner") else "; an example, not a proposal, until it is seen in another" if c["state"] == "proposed" and n < cfg["review"]["sessions"] else ""))
+        for sort, name, made in (("miss", "marks", by_owner), ("good", "good marks", [m["made"] for m in good.values()])):
+            if c and c["state"] == "on" and first[sort] and (missed if sort == "miss" else good):
+                print(f"  owner's {name} per 100 messages: before {rate(made, owner, first[sort], c['first_on'])}, after {rate(made, owner, c['last_on'], now())}")
     print("\nMARKS WITHOUT A KIND")
     for i, m in all_marks.items():
-        if not m["kind"]:
+        if not m["kind"] and m["event"] == "miss":
             print(f"{i} by {m['by']}, {m['state']}, {short(m['made'])} {(m.get('where') or [m['session']])[0]}: {m['text']}")
-            for k in ("quote", "cause", "affected", "check", "dispute"):
+            for k in ("quote", "when", "cause", "affected", "check", "dispute"):
                 if m.get(k):
                     print(f"  {k}: {m[k]}")
+    goods, runs = successes(cfg)
+    right, wrong = (sum(len(r[k]) for r in runs.values()) for k in ("right", "wrong"))
+    accepted = [r for r in runs.values() if r["state"] == "accepted"]
+    print(f"\nSUCCESSES: {len(goods)} marked by the owner, {right} of {right + wrong} steps right the first time and within their cost, {sum(not r['owner'] for r in accepted)} of {len(accepted)} accepted runs without the owner stepping in")
+    for i, m in goods.items():
+        at, s = (m.get("where") or [m["session"], m["at"]])[::-1]
+        print(f"{i} {m['state']}, {'kind ' + m['kind'] if m['kind'] else 'no kind'}, {short(at)} {s}: {m['text']}")
+        for k in ("quote", "when", "method", "instead"):
+            if m.get(k):
+                print(f"  {k}: {m[k]}")
+    for run, r in runs.items():
+        print(f"{run} {r['state']}, {short(r['at'])} {r['lead']}, the owner stepped in {r['owner']} times; right: {', '.join(r['right']) or 'none'}" + (f"; not: {', '.join(r['wrong'])}" if r["wrong"] else ""))
     print(f"\nPLACES: {len(chosen)}, {sum(len(journal.excerpt(path[s], at, cfg)) for _, at, s, _ in chosen)} characters")
     for g, at, s, text in chosen:
         print(f"{short(at)} {s[:8]} {g}: {text}")
@@ -177,6 +214,28 @@ def read(cfg, name, at):
     print(journal.excerpt(paths[0], at, cfg), end="")
 
 
+def proposal(cfg, kind):
+    """The proposal on stdin, once it names its situation, what it was held against, and rests on more than one case or on the owner's word."""
+    try:
+        o = json.load(sys.stdin)
+    except ValueError as e:
+        sys.exit(f"miss-review: not a JSON object: {e}")
+    texts = (*PROPOSAL, "owner") if isinstance(o, dict) and "owner" in o else PROPOSAL
+    if not isinstance(o, dict) or set(o) != {*texts, "breaks"} or not all(isinstance(o[k], str) and o[k].strip() for k in texts) or not isinstance(o["breaks"], list):
+        sys.exit("miss-review: the object needs " + ", ".join(PROPOSAL) + ", all non-empty, and the list breaks")
+    goods, runs = successes(cfg)
+    known = [*goods, *(n for n, r in runs.items() if r["right"] or r["state"] == "accepted" and not r["owner"])]
+    if any(b not in known for b in o["breaks"]):
+        sys.exit(f"miss-review: breaks names the successes it would have broken, out of: {' '.join(known) or 'none yet'}")
+    if "owner" in o:
+        words, paths = journal.flat(o["owner"]), journal.transcripts(cfg, [os.environ.get("CLAUDE_CODE_SESSION_ID") or "-"])
+        if len(words) < cfg["miss"]["quote_chars"] or not any(who == "OWNER" and words in journal.flat(text) for p in paths for _, who, text in journal.entries(p)):
+            sys.exit(f"miss-review: these are not the owner's words in this session, or fewer than {cfg['miss']['quote_chars']} characters")
+    elif len(seen(cfg, kind)) < cfg["review"]["sessions"]:
+        sys.exit(f"miss-review: {kind} was seen in {len(seen(cfg, kind))} of the {cfg['review']['sessions']} sessions a proposal needs; it stays an example unless the owner asks for a rule")
+    return {**o, "text": f"When {o['when']}: {o['do']}, instead of {o['instead']}. Not tried: {o['untried']}"}
+
+
 def main(argv):
     with open(journal.CONFIG, encoding="utf-8") as f:
         cfg = json.load(f)
@@ -200,24 +259,26 @@ def main(argv):
     elif command == "read" and len(args) == 2:
         read(cfg, *args)
     elif command == "read" and len(args) == 1:
-        m = journal.misses(cfg).get(args[0])
+        m = journal.marked(cfg).get(args[0])
         if not m or not m.get("excerpt"):
-            sys.exit(f"miss-review: {args[0]} " + ("was not explained, nothing is kept" if m else "is no miss"))
+            sys.exit(f"miss-review: {args[0]} " + ("was not explained, nothing is kept" if m else "is no mark"))
         print(m["excerpt"], end="")
     elif command == "kind" and len(args) > 1:
         name, ids = args[0], args[1:]
         unknown = [i for i in ids if i not in marks(cfg)]
         if unknown or not re.fullmatch(r"[a-z][a-z0-9-]+", name):
-            sys.exit("miss-review: " + (f"no miss {', '.join(unknown)}, or it was withdrawn" if unknown else "a kind is named like reports-unchecked"))
+            sys.exit("miss-review: " + (f"no mark {', '.join(unknown)}, or it was withdrawn" if unknown else "a kind is named like reports-unchecked"))
         record(cfg, event="kind", kind=name, misses=ids)
         print(f"{name}: {' '.join(i for i, m in marks(cfg).items() if m['kind'] == name)}")
-    elif command == "fix" and len(args) in (2, 3) and args[1] in STATES:
-        name, state, text = (args + [""])[:3]
+    elif command == "fix" and len(args) == 2 and args[1] in ("proposed", *STATES):
+        name, state = args
         if not any(m["kind"] == name for m in marks(cfg).values()):
-            sys.exit(f"miss-review: no misses of the kind {name}")
-        if not text.strip() and not fixes(cfg).get(name):
-            sys.exit("miss-review: say what the correction is")
-        record(cfg, event="fix", kind=name, state=state, text=text.strip())
+            sys.exit(f"miss-review: no marks of the kind {name}")
+        if state != "proposed" and not fixes(cfg).get(name):
+            sys.exit(f"miss-review: nothing was proposed for {name}")
+        if state == "on" and not fixes(cfg)[name].get("when"):
+            sys.exit(f"miss-review: the correction of {name} names no situation; propose it anew")
+        record(cfg, event="fix", kind=name, state=state, **(proposal(cfg, name) if state == "proposed" else {}))
         print(f"{name}: {state}, {fixes(cfg)[name]['text']}")
     elif command == "done" and not args:
         record(cfg, event="done")

@@ -7,7 +7,7 @@
   "corrections": "/workspace/.claude-state/corrections.jsonl",
   "excerpt": {"before": 8, "after": 5, "chars": 1200},
   "review": {
-    "days": 14, "turns": 3, "merge_minutes": 15,
+    "days": 14, "turns": 3, "merge_minutes": 15, "sessions": 2,
     "look_for": {
       "stopped after a failure": "^SILENT .*nothing running.*(steps: |last seen FAIL)",
       "owner stepped in": "^interrupt$|refused by owner$",

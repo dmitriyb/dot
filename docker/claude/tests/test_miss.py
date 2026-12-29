@@ -24,7 +24,8 @@ class World:
         os.makedirs(self.root + "/projects/-p")
         shutil.copy(os.path.join(BIN, "journal"), self.root + "/bin/journal")
         shutil.copy(CMD, self.root + "/bin/miss")
-        shutil.copy(os.path.join(CONF, "miss.md"), self.root)
+        for f in ("miss.md", "good.md"):
+            shutil.copy(os.path.join(CONF, f), self.root)
         cfg = {**json.load(open(os.path.join(CONF, "journal.json"))), "transcripts": self.root + "/projects", "journals": self.root + "/journal", "runs": self.root + "/runs", "misses": self.root + "/state/misses.jsonl"}
         json.dump(cfg, open(self.root + "/journal.json", "w"))
 
@@ -72,10 +73,10 @@ class World:
         return out
 
     def explain(self, id, **k):
-        return self.call("explain", id, stdin=json.dumps({"quote": "run python3 x/y.py now", "cause": "c", "affected": "none", "check": "none", **k}))
+        return self.call("explain", id, stdin=json.dumps({"quote": "run python3 x/y.py now", "when": "w", "cause": "c", "affected": "none", "check": "none", **k}))
 
     def states(self):
-        return [tuple(l.split()[i] for i in (0, 3, 4)) + (" ".join(l.split()[5:]),) for l in self.call("list")[1].splitlines() if l.startswith("m")]
+        return [tuple(l.split()[i] for i in (0, 3, 4)) + (" ".join(l.split()[5:]),) for l in self.call("list")[1].splitlines() if l[0] in "mg"]
 
 
 hooks = [json.load(open(os.path.join(DOT, "docker", "claude", "harness", f"managed-settings.{c}.json")))["hooks"] for c in ("base", "work")]
@@ -93,6 +94,56 @@ with tempfile.TemporaryDirectory() as tmp:
     for text in ("Another Claude session sent a message:\nmiss: x", '<cross-session-message from="a">\nmiss: x', "<task-notification>\nmiss: x", "[SYSTEM NOTIFICATION - NOT USER INPUT]\nmiss: x"):
         check(f"no mark from {text[:20]!r}", w.hook("UserPromptSubmit", prompt=text, prompt_id="q"), None)
 
+    w = World(tmp, "good marks")
+    for i, (text, want) in enumerate({
+        "good: found it early": [("g", "found it early")], "Good: x": [("g", "x")], "гуд: нашёл сам": [("g", "нашёл сам")], "Да. good: late": [("g", "late")], "good:": [("g", "")], "good: a\nmiss: b\ngood: c": [("g", "a"), ("m", "b"), ("g", "c")],
+        "good": [], "Good. Now do the next step": [], "Good, do it": [], "this is good: do it": [], "goods: x": [], "> good: quoted": [], "`good: code`": [], '<pasted_content id="1">\ngood: pasted\n</pasted_content id="1">': [], "хорошо: делай": []}.items()):
+        had = [s[0] for s in w.states()]
+        w.hook("UserPromptSubmit", prompt=text, prompt_id=f"p{i}")
+        check(f"good marks in {text!r}", sorted((s[0][0], s[3]) for s in w.states() if s[0] not in had), sorted(want))
+    check("each sort has its own numbers", ([s[0] for s in w.states() if s[0][0] == "g"], [s[0] for s in w.states() if s[0][0] == "m"]), ([f"g{n}" for n in range(1, 8)], ["m1"]))
+
+    w = World(tmp, "good flow")
+    w.says("I compared the totals with a second count first."), w.says("Then the report."), w.runs("rm -r some/folder/here")
+    finding = {"quote": "compared the totals with a second count", "when": "a total goes into a report", "method": "count twice in two ways", "instead": "trust the first number"}
+    told = w.submit("good: the second count", "p1")
+    check("a good mark asks for the method", (told.startswith('The owner marked something as done well, g1: "the second count"'), "miss explain g1 <<" in told, '{"quote": "...", "when"' in told and '"method"' in told, w.path() in told), (True, True, True, True))
+    check("the turn does not end without it", (w.hook("Stop") or "").startswith("The owner marked something as done well, g1"), True)
+    for name, o in (("a mistake's finding", {"quote": finding["quote"], "when": "w", "cause": "c", "affected": "a", "check": "k"}), ("no method", {**finding, "method": " "}), ("no situation", {k: v for k, v in finding.items() if k != "when"}), ("an invented quote", {**finding, "quote": "words nobody ever said"})):
+        check(f"{name} is refused", (w.call("explain", "g1", stdin=json.dumps(o))[0], w.states()[0][2]), (1, "open"))
+    check("the method", w.call("explain", "g1", stdin=json.dumps(finding)), (0, "g1: explained, made 2026-01-01 10:01 UTC"))
+    check("then the turn ends", w.hook("Stop"), None)
+    check("the list shows it", w.call("list")[1].splitlines(), ["g1    2026-01-01 10:01 owner explained the second count", "      when: a total goes into a report", "      method: count twice in two ways", "      instead: trust the first number"])
+    check("with the conversation kept", "compared the totals" in json.loads(open(w.root + "/state/misses.jsonl").read().splitlines()[-1])["excerpt"], True)
+    check("a mistake does not take a method", (w.submit("miss: the report", "p2") and w.call("explain", "m1", stdin=json.dumps(finding))[1]), "miss: the object needs exactly quote, when, cause, affected, check, all non-empty")
+    w.call("explain", "m1", stdin=json.dumps({"quote": "Then the report.", "when": "a report is due", "cause": "haste", "affected": "none", "check": "none"}))
+    check("the agent has no way to praise itself", (w.call("self", stdin=json.dumps({**finding, "text": "well done"}))[0], w.call("good", stdin=json.dumps(finding))[0], len(w.states())), (1, 1, 2))
+    check("after compaction both come back, apart", w.hook("SessionStart", source="compact"), "Mistakes marked in this session, do not repeat them:\n- m1 (explained) the report When: a report is due Cause: haste\n\nMarked by the owner as done well in this session, do it again where it fits:\n- g1 (explained) the second count When: a total goes into a report Method: count twice in two ways")
+    w.submit("good: the folder", "p3")
+    check("a dispute of praise", w.call("explain", "g2", stdin=json.dumps({"quote": "rm -r some/folder", "dispute": "it was never checked"}))[1].startswith("g2: disputed"), True)
+    w.call("build", cmd="journal")
+    check("the journal shows it where it was done", "2026-01-01 10:01 00000000 GOOD g1 by owner, explained: the second count" in w.call("show", cmd="journal")[1], True)
+    state = lambda: {s[0]: s[2] for s in w.states()}
+    w.submit("miss cancel", "p4")
+    check("the last miss is not the last good", state(), {"g1": "explained", "m1": "withdrawn", "g2": "disputed"})
+    w.submit("good cancel", "p5")
+    check("a good is withdrawn by its own word", state(), {"g1": "explained", "m1": "withdrawn", "g2": "withdrawn"})
+    w.submit("good отмена G1", "p6")
+    check("or by its id", state()["g1"], "withdrawn")
+    check("nothing is left to recall", w.hook("SessionStart", source="compact"), None)
+    w = World(tmp, "good late")
+    w.says("some earlier words of the model"), w.queues("good: typed while it worked\nmiss: typed while it worked")
+    check("typed during work both are found at the end", sorted(l.split(" as ")[1][:16] for l in (w.hook("Stop") or "").splitlines() if l.startswith("The owner marked")), ["done well, g1: \"", "m1: \"typed while"])
+    w.hook("Stop")
+    check("and once", [s[3] for s in w.states()], ["typed while it worked"] * 2)
+    w.dialog("good: in a dialog"), w.hook("Stop")
+    check("in a dialog too", w.states()[-1][:2] + w.states()[-1][3:], ("g2", "owner", "in a dialog"))
+    check("no hook failed", os.path.exists(w.root + "/journal/errors.log"), False)
+
+    w = World(tmp, "one word, two sorts")
+    w.hook("UserPromptSubmit", prompt="miss: same", prompt_id="p1"), w.queues("good: same"), w.hook("Stop")
+    check("praise is not taken for a mistake with the same words", [s[0] for s in w.states()], ["m1", "g1"])
+
     w = World(tmp, "excerpt")
     long = " ".join(f"word{i}" for i in range(400))
     w.types("please test it"), w.says("I will."), w.says(long + "\nall of it\nis tested. " + long), w.runs(long + " run python3 x/y.py now"), w.types("no, it is not")
@@ -103,7 +154,7 @@ with tempfile.TemporaryDirectory() as tmp:
     check("on both sides of the mistake", (text[0].endswith("please test it"), text[4].endswith("no, it is not")), (True, True))
     check("the quote is in it, however deep in a message", ("] ASSISTANT: ... " in text[2], "word399 all of it is tested. word0" in text[2], len(text[2]) < 1300), (True, True, True))
     check("a message without the quote is shown from its start", "call: Bash word0 word1" in text[3], True)
-    w.call("self", stdin=json.dumps({"quote": "run python3 x/y.py now", "text": "t", "cause": "c", "affected": "a", "check": "k"}))
+    w.call("self", stdin=json.dumps({"quote": "run python3 x/y.py now", "text": "t", "when": "w", "cause": "c", "affected": "a", "check": "k"}))
     check("a found one keeps it too, a command's quote included", "run python3 x/y.py now" in kept("m2")["excerpt"], True)
     w.submit("miss: wrong"), w.call("explain", "m3", stdin=json.dumps({"quote": "all of it is tested.", "dispute": "it was"}))
     check("and a disputed one", (kept("m3")["event"], "all of it is tested." in kept("m3")["excerpt"]), ("disputed", True))
@@ -128,8 +179,8 @@ with tempfile.TemporaryDirectory() as tmp:
     check("a short quote is refused", w.explain("m1", quote="step 3")[0], 1)
     check("the owner's words are not a place", w.explain("m1", quote="never tried the command")[0], 1)
     check("an empty cause is refused", w.explain("m1", cause=" ")[0], 1)
-    check("an unknown miss is refused", w.explain("m9"), (1, "miss: no owner's miss m9"))
-    for name, o in (("a list", [1]), ("a missing key", {"quote": "run python3 x/y.py now"}), ("a number", {"quote": "run python3 x/y.py now", "cause": 1, "affected": "a", "check": "c"}), ("an unknown key", {"quote": "run python3 x/y.py now", "cause": "c", "affected": "a", "check": "c", "more": "d"})):
+    check("an unknown miss is refused", w.explain("m9"), (1, "miss: no owner's mark m9"))
+    for name, o in (("a list", [1]), ("a missing key", {"quote": "run python3 x/y.py now"}), ("a number", {"quote": "run python3 x/y.py now", "when": "w", "cause": 1, "affected": "a", "check": "c"}), ("an unknown key", {"quote": "run python3 x/y.py now", "when": "w", "cause": "c", "affected": "a", "check": "c", "more": "d"})):
         code, out = w.call("explain", "m1", stdin=json.dumps(o))
         check(f"{name} is refused", (code, out.startswith("miss: the object needs exactly quote")), (1, True))
     check("what is not JSON is refused", w.call("explain", "m1", stdin="{")[1].startswith("miss: not a JSON object"), True)
@@ -152,15 +203,15 @@ with tempfile.TemporaryDirectory() as tmp:
     check("a withdrawn miss stays so", w.explain("m3")[0], 1)
     w.submit("miss cancel m1", "p5")
     check("the owner withdraws by id", [s[2] for s in w.states()], ["withdrawn", "explained", "withdrawn"])
-    check("after compaction the model gets the rest", w.hook("SessionStart", source="compact"), "Mistakes marked in this session, do not repeat them:\n- m2 (explained) deleted it Cause: c")
+    check("after compaction the model gets the rest", w.hook("SessionStart", source="compact"), "Mistakes marked in this session, do not repeat them:\n- m2 (explained) deleted it When: w Cause: c")
     w.says("a claim made in the other session", OTHER)
     w.submit("miss: that one", "p6")
     check("a mistake in another session", w.explain("m4", quote="a claim made in the other", session=OTHER[:36])[0], 0)
-    check("the model's own", w.call("self", stdin=json.dumps({"text": "own", "quote": "run python3 x/y.py now", "cause": "c", "affected": "none", "check": "none"}))[0], 0)
-    check("which needs a session", w.call("self", session="", stdin=json.dumps({"text": "own", "quote": "run python3 x/y.py now", "cause": "c", "affected": "none", "check": "none"})), (1, "miss: no session"))
+    check("the model's own", w.call("self", stdin=json.dumps({"text": "own", "quote": "run python3 x/y.py now", "when": "w", "cause": "c", "affected": "none", "check": "none"}))[0], 0)
+    check("which needs a session", w.call("self", session="", stdin=json.dumps({"text": "own", "quote": "run python3 x/y.py now", "when": "w", "cause": "c", "affected": "none", "check": "none"})), (1, "miss: no session"))
     check("is counted apart", w.states()[-1], ("m5", "agent", "explained", "own"))
-    check("nor is it the owner's to be explained", w.explain("m5"), (1, "miss: no owner's miss m5"))
-    check("the list shows the finding or the dispute", w.call("list")[1].splitlines()[3:9], ["m2    2026-01-01 10:02 owner explained deleted it", "      cause: c", "      check: none", "m3    2026-01-01 10:01 owner withdrawn wrong number", "      dispute: it was right", "m4    2026-01-01 10:29 owner explained that one"])
+    check("nor is it the owner's to be explained", w.explain("m5"), (1, "miss: no owner's mark m5"))
+    check("the list shows the finding or the dispute", w.call("list")[1].splitlines()[4:11], ["m2    2026-01-01 10:02 owner explained deleted it", "      when: w", "      cause: c", "      check: none", "m3    2026-01-01 10:01 owner withdrawn wrong number", "      dispute: it was right", "m4    2026-01-01 10:29 owner explained that one"])
     w.call("build", cmd="journal")
     shown = w.call("show", cmd="journal")[1]
     check("the journal shows a miss where it was made", "2026-01-01 10:01 00000000 MISS m1 by owner, withdrawn: never tried the command" in shown, True)
@@ -198,7 +249,7 @@ with tempfile.TemporaryDirectory() as tmp:
     w.submit("miss")
     check("a bare mark points at the last reply", "(no words; look at your last reply first)" in w.hook("Stop"), True)
     check("a session's name that fits two is refused", w.explain("m2", quote="something said in", session="0000")[0], 1)
-    w.call("self", stdin=json.dumps({"text": "own", "quote": "something said in", "cause": "c", "affected": "a", "check": "c"}))
+    w.call("self", stdin=json.dumps({"text": "own", "quote": "something said in", "when": "w", "cause": "c", "affected": "a", "check": "c"}))
     w.submit("miss cancel")
     check("the last means the owner's last", [s[2] for s in w.states()], ["withdrawn", "explained"])
     w.queues("miss: own"), w.hook("Stop")

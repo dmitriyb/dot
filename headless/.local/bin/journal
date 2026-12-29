@@ -163,19 +163,23 @@ def progress_events(cfg):
 
 
 def miss_events(cfg):
-    """{session: events} of the `miss` command: each miss stands where the mistake was made, once that is known."""
+    """{session: events} of the `miss` command: each mark stands where the work was done, once that is known."""
     out = {}
-    for m in misses(cfg).values():
+    for m in marked(cfg).values():
         session, at = m.get("where") or (m["session"], m["at"])
-        out.setdefault(session, []).append({"at": at, "kind": "miss", "text": f"MISS {m['id']} by {m['by']}, {m['state']}: {m['text'] or m.get('cause') or ''}"})
+        out.setdefault(session, []).append({"at": at, "kind": "miss", "text": f"{m['event'].upper()} {m['id']} by {m['by']}, {m['state']}: {m['text'] or m.get('cause') or ''}"})
     return out
 
 
 def misses(cfg):
-    """{id: miss} from the log of `miss`, the later event winning; one that turned out not to be the owner's is left out."""
+    return {i: m for i, m in marked(cfg).items() if m["event"] == "miss"}
+
+
+def marked(cfg):
+    """{id: miss or good} from the log of `miss`, the later event winning; one that turned out not to be the owner's is left out."""
     out = {}
     for e in stored(cfg["misses"]):
-        if e["event"] == "miss":
+        if e["event"] in ("miss", "good"):
             out[e["id"]] = {**e, "state": "open", "asked": 0}
         elif e["event"] == "asked":
             out[e["id"]]["asked"] += 1
