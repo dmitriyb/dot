@@ -1,0 +1,118 @@
+#!/usr/bin/env python3
+"""Reports how the runs under a mandate stand to the notification service on the host, which tells the owner on Telegram.
+
+run-report          for the container's entrypoint: a report at once and then every minute, runs or not, since silence means a dead container
+run-report show     what would be sent now, and nothing is sent
+Only what stands in a report leaves the container: the label, the state and four numbers, never a run's name, folder or text."""
+import datetime, importlib.machinery, importlib.util, json, os, sys, time, urllib.error, urllib.request
+
+sys.dont_write_bytecode = True
+HERE = os.path.dirname(os.path.realpath(__file__))
+_spec = importlib.util.spec_from_loader("mandate", importlib.machinery.SourceFileLoader("mandate", os.path.join(HERE, "mandate")))
+mandate = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(mandate)
+journal, progress = mandate.journal, mandate.progress
+utc = lambda t: datetime.datetime.fromtimestamp(t, datetime.timezone.utc).isoformat(timespec="seconds")
+
+
+def state(cfg, s, ended, now):
+    """(state, since when). `since` tells a second occasion of one state from the first."""
+    events = s["events"]
+    last = next(e for e in reversed(events) if e["event"] not in ("held", "alarm"))
+    if ended["event"] == "accepted":
+        return "accepted", ended["at"]
+    if s["paused"]:
+        return "paused", last["at"]
+    if s["spent"] >= s["limit"]:
+        return "limit", [e["at"] for e in events if e["event"] in ("activated", "limit") and e.get("mtok")][-1]
+    if s["waiting"] is not None:
+        return "waiting", [e["at"] for e in events if e["event"] == "waiting for the owner"][-1]
+    if last["event"] == "acceptance failed":
+        return "rejected", last["at"]
+    if last["event"] == "stuck" and not any(journal.moment(e["at"]) > journal.moment(last["at"]) for e in mandate.owner_events(cfg, s["lead"])):
+        return "stuck", last["at"]
+    main = mandate.transcript(cfg, s["lead"])
+    wrote = max(mandate.last_words(cfg, s["lead"], now), os.path.getmtime(main)) if main else journal.moment(last["at"]).timestamp()
+    return ("silent", utc(wrote)) if now - wrote >= 60 * cfg["mandate"]["idle_minutes"] else ("running", last["at"])
+
+
+def one(cfg, run, now):
+    """The report of one run, or nothing when the owner has no reason to hear of it."""
+    events = progress.history(cfg, run)
+    ended = next((e for e in reversed(events) if e["event"] in mandate.ENDS), None)
+    if not ended or ended["event"] == "off" or ended["event"] == "accepted" and now - journal.moment(ended["at"]).timestamp() > 3600 * cfg["notify"]["keep_hours"]:
+        return None
+    label = progress.load(os.path.join(cfg["runs"], run, "mandate.json")).get("label")
+    if not label or ended["event"] == "activated" and mandate.unproven(cfg, events):
+        return None
+    out = {"label": label, "id": next(e["at"] for e in events if e["event"] == "activated"), "state": "broken", "at": ended["at"], "step": 0, "steps": 0, "share": 0}
+    try:
+        try:
+            s = mandate.standing(cfg, run)
+        except ValueError:  # caught in the middle of a write
+            time.sleep(0.5)
+            s = mandate.standing(cfg, run)
+        names = [x["name"] for x in s["plan"]["steps"]]
+        name, since = state(cfg, s, ended, now)
+        return {**out, "state": name, "at": since, "step": names.index(s["current"][0]) + 1 if s["current"] else len(names), "steps": len(names), "share": round(100 * s["spent"] / s["limit"])}
+    except Exception as e:
+        failed(cfg, run, e)
+        return out
+
+
+def report(cfg, now):
+    """Of two runs with one label the later stands for it: the label was free when the owner gave it again."""
+    runs = {}
+    for run in sorted(os.listdir(cfg["runs"])) if os.path.isdir(cfg["runs"]) else []:
+        try:
+            r = one(cfg, run, now)
+        except Exception as e:
+            failed(cfg, run, e)
+            continue
+        if r and (r["label"] not in runs or r["id"] > runs[r["label"]]["id"]):
+            runs[r["label"]] = r
+    return {"source": cfg["notify"]["source"], "runs": sorted(runs.values(), key=lambda r: r["id"])}
+
+
+told = {}
+
+
+def failed(cfg, where, e):
+    """A trouble that repeats every minute is written down once."""
+    text = f"{type(e).__name__}: {e}"
+    if told.get(where) == text:
+        return
+    told[where] = text
+    os.makedirs(cfg["journals"], exist_ok=True)
+    with open(os.path.join(cfg["journals"], "errors.log"), "a", encoding="utf-8") as f:
+        f.write(f"{datetime.datetime.now(datetime.timezone.utc).isoformat()} run-report {where} {text}\n")
+
+
+def send(cfg, o):
+    request = urllib.request.Request(cfg["notify"]["url"], json.dumps(o).encode(), {"Content-Type": "application/json"})
+    with urllib.request.urlopen(request, timeout=10) as r:
+        r.read()
+    told.pop("send", None)
+
+
+def config():
+    with open(journal.CONFIG, encoding="utf-8") as f:
+        return json.load(f)
+
+
+def main(argv):
+    if argv == ["show"]:
+        return print(json.dumps(report(config(), time.time()), indent=1))
+    if argv:
+        sys.exit(__doc__)
+    cfg = config()
+    while True:
+        try:
+            send(cfg, report(cfg, time.time()))
+        except Exception as e:
+            failed(cfg, "send", e)
+        time.sleep(cfg["notify"]["seconds"])
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

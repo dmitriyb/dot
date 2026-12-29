@@ -26,6 +26,7 @@ Read what the goal rests on first: the repository, earlier runs of the same kind
 - **Cost** of a step includes this session's own turns. Take it from a similar run in the transcripts, name that run to the owner, and say when it is a guess.
 - **Fixed** are the steps the owner cares how they are checked. **Protected** are the acceptance, the inputs and everything a fixed check runs. **Owner** are the files only they write, such as an approval; hooks refuse the usual ways to write them. What stands in `never` is only text to the session, no hook holds it: say so to the owner.
 - **Limit**: the sum of the steps with a margin the owner chooses.
+- **Label** is what the owner's Telegram calls the run, one short word such as `docs`. It leaves this machine, so it names no project and no client; without one the run gets a letter.
 
 `mandate try <file>` until it says ready. Then show the owner in one screen: the goal, how it is accepted, the steps with their costs, the limit, what is forbidden, what only they can do and when it will be needed. They switch it on with the line `try` printed. Nothing of the run starts before that, and it starts at once then: the output of their command comes to you as a message.
 

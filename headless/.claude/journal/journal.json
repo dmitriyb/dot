@@ -43,6 +43,7 @@
     "past_limit": ["Read", "Grep", "Glob", "TaskStop", "TaskOutput", "ToolSearch", "ListAgents", "CronList", "CronDelete"],
     "agent_end": ["SubagentHandback", "StructuredOutput"]
   },
+  "notify": {"url": "http://host.docker.internal:4319/state", "source": "personal", "seconds": 60, "keep_hours": 24},
   "check_seconds": 600,
   "skip_projects": ["-tmp-*", "*-supervisor-probe-*"],
   "idle_minutes": 30,

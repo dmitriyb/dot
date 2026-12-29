@@ -14,8 +14,9 @@ mandate show [<run>]         goal, steps, spend, changes of plan
 mandate hook                 for the hooks; what it cannot decide it refuses to launch
 File: {"run", "dir", "goal", "acceptance": {"check", "expect"}, "limit": M tokens, "steps": [{"name", "check", "expect", "mtok", "agents"}],
 "fixed": [step names], "protected": [files or folders in dir that cannot change],
-"owner": [files or folders in dir that only the owner writes], "never": [what is forbidden besides the usual]}"""
-import collections, datetime, glob, hashlib, importlib.machinery, importlib.util, json, os, re, sys, time
+"owner": [files or folders in dir that only the owner writes], "never": [what is forbidden besides the usual],
+"label": the run's name in the owner's Telegram, which leaves this machine; a free letter if there is none}"""
+import collections, datetime, glob, hashlib, importlib.machinery, importlib.util, json, os, re, string, sys, time
 
 sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.realpath(__file__))
@@ -30,6 +31,7 @@ def beside(name):
 
 journal, progress = beside("journal"), beside("progress")
 ENDS = ("activated", "off", "accepted")
+LABEL = r"[A-Za-z0-9-]{1,20}"
 SPOKEN = {"activated": "on", "limit": "limit"}
 COMMAND = r"(?:^|[;&|(`\n]|\$\()\s*(?:\w+=\S*\s+)*(?:(?:env|exec|nohup|time|sudo|command|xargs|timeout\s+\S+|python3?|(?:ba|fi|z)?sh\s+-\w*c)\s+)*[\"']?(?:[^\s\"';&|]*/)?"
 OWNERS = re.compile(COMMAND + r"mandate[\"']?\s+(on|off|limit)\b")
@@ -74,6 +76,8 @@ def problems(cfg, m):
         return f"the steps are planned at {planned:g}M, over the limit of {m['limit']:g}M"
     if any(not isinstance(m.get(k), list) or not all(isinstance(v, str) for v in m[k]) for k in ("fixed", "protected", "owner", "never")):
         return "`fixed`, `protected`, `owner` and `never` are lists of texts, empty if there is nothing"
+    if "label" in m and not (isinstance(m["label"], str) and re.fullmatch(LABEL, m["label"])):
+        return "`label` is one word of up to 20 letters, digits or -"
     unknown = [n for n in m["fixed"] if n not in [s["name"] for s in m["steps"]]]
     if unknown:
         return "`fixed` names no step: " + ", ".join(unknown)
@@ -112,6 +116,18 @@ def of_session(cfg, session):
         if last and last["event"] == "activated" and last["session"] == session:
             return run
     return None
+
+
+def label(cfg, m, old):
+    """What the owner's Telegram calls the run. Two active runs never share one; without a word of the owner it is the letter it had, or the first free one."""
+    taken = set()
+    for path in glob.glob(os.path.join(cfg["runs"], "*", "mandate.json")):
+        run = os.path.basename(os.path.dirname(path))
+        if run != m["run"] and next((e["event"] for e in reversed(progress.history(cfg, run)) if e["event"] in ENDS), None) == "activated":
+            taken.add(progress.load(path).get("label"))
+    if m.get("label") in taken:
+        sys.exit(f"mandate: another active run is called {m['label']}; change `label`")
+    return m.get("label") or next((l for l in [(old or {}).get("label"), *string.ascii_uppercase] if l and l not in taken), None) or sys.exit("mandate: no letter is free, give the run a `label`")
 
 
 def transcript(cfg, session):
@@ -343,7 +359,7 @@ def report(s):
 def words(cfg, name, s):
     m = s["mandate"]
     with open(os.path.join(os.path.dirname(os.path.realpath(journal.CONFIG)), name), encoding="utf-8") as f:
-        return f.read().format(run=m["run"], goal=m["goal"], dir=m["dir"], fixed=", ".join(m["fixed"]) or "none", protected=", ".join(m["protected"]) or "none", owner=", ".join(m.get("owner", [])) or "none", limit=f"{s['limit']:g}", spent=f"{s['spent']:.1f}",
+        return f.read().format(run=m["run"], label=m.get("label", m["run"]), goal=m["goal"], dir=m["dir"], fixed=", ".join(m["fixed"]) or "none", protected=", ".join(m["protected"]) or "none", owner=", ".join(m.get("owner", [])) or "none", limit=f"{s['limit']:g}", spent=f"{s['spent']:.1f}",
                                never="Forbidden besides: " + "; ".join(m["never"]) if m["never"] else "", next=following(cfg, s)[1])
 
 
@@ -509,7 +525,9 @@ def turn_on(cfg, path, here=False):
     if os.path.exists(frozen):
         old = progress.load(frozen)
         hashes = old.pop("hashes")
-    if old != m:
+    m = {**m, "label": label(cfg, m, old)}
+    same = old and {**old, "label": m["label"]} == m
+    if not same:
         trouble = proven(cfg, m)[0]
         if trouble:
             sys.exit("mandate: " + trouble)
@@ -517,10 +535,12 @@ def turn_on(cfg, path, here=False):
         if moved:
             print(f"ATTENTION: changed since the mandate was given, and fixed from now on as they are: {', '.join(moved)}")
         os.makedirs(folder(cfg, m["run"]), exist_ok=True)
-        with open(frozen, "w", encoding="utf-8") as f:
-            json.dump({**m, "hashes": fingerprint(m["dir"], m["protected"])}, f, ensure_ascii=False, indent=1)
+        hashes = fingerprint(m["dir"], m["protected"])
+    with open(frozen, "w", encoding="utf-8") as f:
+        json.dump({**m, "hashes": hashes}, f, ensure_ascii=False, indent=1)
+    if not same:
         progress.freeze(cfg, {k: m[k] for k in ("run", "dir", "steps")}, "the owner changed the mandate")
-    progress.log(cfg, m["run"], event="activated", **({} if old == m else {"mtok": m["limit"]}))
+    progress.log(cfg, m["run"], event="activated", **({} if same else {"mtok": m["limit"]}))
     print(words(cfg, "mandate.md", standing(cfg, m["run"])))
 
 
@@ -538,6 +558,12 @@ def accept(cfg, run):
     return int(not ok)
 
 
+def last_words(cfg, lead, now):
+    """When a run's session or one of its agents last wrote anything."""
+    main = transcript(cfg, lead)
+    return max((os.path.getmtime(f) for f in glob.glob(main[:-6] + "/subagents/**/*.jsonl", recursive=True)), default=os.path.getmtime(main)) if main else now
+
+
 def alarm(cfg, s, now):
     """One line the first time something needs a look, nothing when it was already told."""
     if s["paused"]:
@@ -553,8 +579,7 @@ def alarm(cfg, s, now):
     mark = f"pace of {step} at {s['planned']:g}M"
     if level and not any(a == mark and l >= level for a, l in told):
         return {"about": mark, "level": level, "text": f"{step} took {s['slice']:.1f}M of the planned {s['planned']:g}M, {s['pace']:.1f} times the plan"}
-    main = transcript(cfg, s["lead"])
-    grown = max((os.path.getmtime(f) for f in glob.glob(main[:-6] + "/subagents/**/*.jsonl", recursive=True)), default=os.path.getmtime(main)) if main else now
+    grown = last_words(cfg, s["lead"], now)
     idle, mark = (now - grown) / 60, f"silence since {int(grown)}"
     if idle >= max([cfg["mandate"]["idle_minutes"]] + [2 * l for a, l in told if a == mark]):
         return {"about": mark, "level": int(idle), "text": f"no agent wrote anything for {int(idle)} minutes: see what runs, and end it if it hangs"}
@@ -609,7 +634,7 @@ def main(argv):
     if argv[0] == "show" and len(argv) == 1:
         for path in sorted(glob.glob(os.path.join(cfg["runs"], "*", "mandate.json"))):
             run = os.path.basename(os.path.dirname(path))
-            print(f"{run}: {next((e['event'] for e in reversed(progress.history(cfg, run)) if e['event'] in ENDS), 'never on')}")
+            print(f"{run}: {next((e['event'] for e in reversed(progress.history(cfg, run)) if e['event'] in ENDS), 'never on')}, called {progress.load(path).get('label', 'nothing')} in Telegram")
         return
     run = argv[1]
     if not re.fullmatch(progress.NAME, run) or not os.path.exists(os.path.join(folder(cfg, run), "mandate.json")):

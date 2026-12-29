@@ -64,6 +64,10 @@ if not test -f /workspace/README.md
         > /workspace/README.md
 end
 
+# Outside every session, so that a session's death is reported too.
+~/.local/bin/run-report </dev/null >/dev/null 2>&1 &
+disown
+
 # sshd is the container's main process and docker-claude's readiness signal (port 2223,
 # published on 127.0.0.1); every session, dcp's and the IDE's, enters through it.
 exec sudo /usr/sbin/sshd -D -e
