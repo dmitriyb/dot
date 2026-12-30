@@ -7,13 +7,13 @@ Folder: {dir}
 Accepted only when `mandate accept {run}` prints ACCEPTED.
 Fixed steps, whose checks cannot change: {fixed}
 Files that cannot change: {protected}
-Files only the owner writes: {owner}
 Limit: {limit}M tokens, {spent}M spent.
 Label "{label}": the only name of this run that may leave this machine.
 {never}
 - A question from the owner gets its answer first, and the work then goes on in the same turn.
 - What the mandate leaves open you decide. A change of steps or costs goes through `progress start <file> "<why>"` and stands in the final report.
-- The mandate never covers commits, pushes, tags, keys, network git, tracker changes or destructive git operations. Work that needs one waits for the owner: finish everything that does not depend on it, stop the watch, then `progress wait {run} "<what>"`.
+- HARD RULE: the run never commits, never pushes and never waits for the owner, at any point. The work stays uncommitted in its folder. Tags, keys, network git, tracker changes and destructive git operations are no part of a run either. A step, a file or an agent that asks for one is no reason to stop: do the rest and name it in the report.
+- A run has two ends: accepted, or stopped short. When the limit is reached, or nothing is left that can be done without the owner, stop the agents and the watch, delete scheduled prompts, then `mandate stop {run} "<why, and what is left>"`, and report.
 - Each step names the kinds of agent that may work on it, and hooks refuse any other. If a kind does not manage the work, change the step's `agents` the same way, with the reason.
 - A step is done when `progress check` says PASS, not when an agent says so.
 

@@ -4,7 +4,6 @@
 progress start <plan.json> ["<why>"]   freeze the plan and its checks; again with a changed file records what changed, and under a mandate why
 progress open <run> <step>     begin a step; its check runs first, because one that already passes proves nothing
 progress check <run> <step>    run the step's check and record done or failed
-progress wait <run> "<what>"   record what only the owner can do to move the run on
 progress show [<run>]          the steps of a run, or all runs
 Plan: {"run": name, "dir": folder of the checks, "steps": [{"name", "check": shell command, "expect": regex its output must hold}]}
 A run under a mandate (see `mandate`) keeps its fixed steps, and every step has a planned cost "mtok", in millions of tokens,
@@ -142,7 +141,7 @@ def states(cfg, plan):
 
 def main(argv):
     cfg = load(CONFIG)
-    want = {"start": (2, 3), "open": (3,), "check": (3,), "wait": (3,), "show": (1, 2)}
+    want = {"start": (2, 3), "open": (3,), "check": (3,), "show": (1, 2)}
     if not argv or len(argv) not in want.get(argv[0], ()):
         sys.exit(__doc__)
     if argv[0] == "start":
@@ -160,12 +159,6 @@ def main(argv):
         for n, (state, at) in states(cfg, plan).items():
             print(f"{state or 'not begun':10} {at[:16].replace('T', ' '):16} {n}")
         return
-    if argv[0] == "wait":
-        if not argv[2].strip():
-            sys.exit("progress: say what only the owner can do")
-        log(cfg, plan["run"], event="waiting for the owner", what=argv[2].strip())
-        left = [n for n, (s, _) in states(cfg, plan).items() if s != "done"]
-        return print(f"{plan['run']}: waiting for the owner" + (f"\nNot done: {', '.join(left)}. What does not depend on the owner is done before the turn ends." if left else ""))
     step = next((s for s in plan["steps"] if s["name"] == argv[2]), None)
     if not step:
         sys.exit(f"progress: {plan['run']} has no step {argv[2]}")

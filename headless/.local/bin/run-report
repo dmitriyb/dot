@@ -21,12 +21,13 @@ def state(cfg, s, ended, now):
     last = next(e for e in reversed(events) if e["event"] not in ("held", "alarm"))
     if ended["event"] == "accepted":
         return "accepted", ended["at"]
-    if s["paused"]:
+    if s["paused"] and ended["event"] != "stopped":
         return "paused", last["at"]
-    if s["spent"] >= s["limit"]:
-        return "limit", [e["at"] for e in events if e["event"] in ("activated", "limit") and e.get("mtok")][-1]
-    if s["waiting"] is not None:
-        return "waiting", [e["at"] for e in events if e["event"] == "waiting for the owner"][-1]
+    given = [e for e in (events[:events.index(ended)] if ended["event"] == "stopped" else events) if e["event"] in ("activated", "limit") and e.get("mtok")][-1]
+    if s["spent"] >= given["mtok"]:
+        return "limit", given["at"]
+    if ended["event"] == "stopped":
+        return "stuck", ended["at"]
     if last["event"] == "acceptance failed":
         return "rejected", last["at"]
     if last["event"] == "stuck" and not any(journal.moment(e["at"]) > journal.moment(last["at"]) for e in mandate.owner_events(cfg, s["lead"])):
@@ -40,7 +41,7 @@ def one(cfg, run, now):
     """The report of one run, or nothing when the owner has no reason to hear of it."""
     events = progress.history(cfg, run)
     ended = next((e for e in reversed(events) if e["event"] in mandate.ENDS), None)
-    if not ended or ended["event"] == "off" or ended["event"] == "accepted" and now - journal.moment(ended["at"]).timestamp() > 3600 * cfg["notify"]["keep_hours"]:
+    if not ended or ended["event"] == "off" or ended["event"] in ("accepted", "stopped") and now - journal.moment(ended["at"]).timestamp() > 3600 * cfg["notify"]["keep_hours"]:
         return None
     label = progress.load(os.path.join(cfg["runs"], run, "mandate.json")).get("label")
     if not label or ended["event"] == "activated" and mandate.unproven(cfg, events):

@@ -9,12 +9,16 @@ disable-model-invocation: true
 
 Invoked as `/supervise $ARGUMENTS`. This session leads; its subagents do the work. The commands decide what is next, what is done and what is accepted; judgement is for how.
 
+**Hard rule: a run never commits, never pushes and never waits for the owner, at any point.** Its work stays uncommitted in its folder, and the report proposes what the owner may do with it. A run has two ends: accepted, or stopped short with the reason.
+
 ## 1. The mandate
 
 A mandate file as the argument is already written: `mandate try` it, show the owner the screen below and change nothing they did not ask for. If its run is active in this session, go to section 2.
 
 Read what the goal rests on first: the repository, earlier runs of the same kind, what they cost. Then write the file outside the run's folder, form in `mandate` without arguments.
 
+- **Place**: for work in a repository, a worktree of its own on a new branch, made before the mandate. `dir` lies in it, and the run is led by a session started there with `/supervise <mandate file>`. So what the owner has uncommitted elsewhere is out of its reach.
+- **Nothing in the middle is the owner's**: what only they can decide, write or approve is settled before the run or begins the next one. A goal that needs them halfway is two runs.
 - **Acceptance** is a script with one verdict, and it must fail now. If there is none, writing it is agreed with the owner before the mandate: a run cannot be accepted by the one who did it.
 - **Steps** each leave a file or a passing test that a command can check. A step no command can check is split or reworded.
 - **Large steps** are split into their stages, such as label, write, measure and repair. `try` refuses a step above the cap in `journal.json`: the pace is judged against the cost of the step, so overspend inside a large one shows too late.
@@ -24,11 +28,11 @@ Read what the goal rests on first: the repository, earlier runs of the same kind
   - A general kind, such as `general-purpose` or `Explore`, only where the work needs its tools. A workflow that names no kind launches `workflow-subagent`: a pipeline measured with it is named so in its steps, `"workflow-subagent:opus"`, and gets another kind only after a measurement on a sample.
 - **Order**: first a small sample with a known answer through the whole path, then the volume. An error found on the sample costs one step, on the volume the run.
 - **Cost** of a step includes this session's own turns. Take it from a similar run in the transcripts, name that run to the owner, and say when it is a guess.
-- **Fixed** are the steps the owner cares how they are checked. **Protected** are the acceptance, the inputs and everything a fixed check runs. **Owner** are the files only they write, such as an approval; hooks refuse the usual ways to write them. What stands in `never` is only text to the session, no hook holds it: say so to the owner.
+- **Fixed** are the steps the owner cares how they are checked. **Protected** are the acceptance, the inputs and everything a fixed check runs. What stands in `never` is only text to the session, no hook holds it: say so to the owner.
 - **Limit**: the sum of the steps with a margin the owner chooses.
 - **Label** is the run's name outside this machine, one short word such as `docs`: the owner's Telegram shows it where the container reports there. So it names no project and no client; without one the run gets a letter.
 
-`mandate try <file>` until it says ready. Then show the owner in one screen: the goal, how it is accepted, the steps with their costs, the limit, what is forbidden, what only they can do and when it will be needed. They switch it on with the line `try` printed. Nothing of the run starts before that, and it starts at once then: the output of their command comes to you as a message.
+`mandate try <file>` until it says ready. Then show the owner in one screen: the goal, how it is accepted, the steps with their costs, the limit, what is forbidden, and what the report will leave to them. They switch it on with the line `try` printed. Nothing of the run starts before that, and it starts at once then: the output of their command comes to you as a message.
 
 ## 2. The run
 
@@ -42,17 +46,19 @@ Repeat what `mandate next <run>` says until it is accepted. It is derived from t
 - **After a FAIL** find the cause in the output before anything is changed. An error found once is looked for in everything already made by the same method.
 - **Over the pace** see what the tokens went to before going on: a wrong price is corrected, a wrong method is changed. Both with their reason in `progress start <file> "<why>"`.
 - **The owner writes**: answer first, short, then go on in the same turn. A correction of theirs changes the plan now, with their words as the reason. After they interrupt the run it stands until they write, whatever an agent reports meanwhile.
-- **Only the owner can go on**: do everything that does not depend on it, stop the watch, `progress wait <run> "<what>"`, one message with exactly what is needed, and stop.
+- **A commit, a push or the owner is asked for**, by a step, a file or an agent: never done and never waited for. Go on, and name it in the report.
+- **Nothing is left that can be done without them**, or the limit is reached: stop the agents and the watch, delete scheduled prompts, `mandate stop <run> "<why, and what is left>"`, and report. The mandate has ended with it. A turn held several times without any progress ends the run the same way.
 
 What is measured again after a change is only what the change touched.
 
 ## 3. The report
 
-`mandate accept <run>` prints the records of the run. From them, in the language of the conversation:
+`mandate accept <run>`, or `mandate stop` for a run that ended short, prints the records of the run; `mandate show <run>` prints them again. From them, in the language of the conversation:
 
 1. The result and where it is, with the acceptance's own output.
 2. Spend against the plan, and the step that differed most, with the reason.
 3. What was changed on the way and why.
-4. What is not verified, and what waits for the owner: commits, pushes, decisions.
+4. What is not verified, and the decisions left to the owner.
+5. Where the work lies, what `git status` shows there, and the commits you propose, each with its files and message. None is made before their go.
 
-A run that stopped short gets the same report, with what is left and how much it needs.
+A run that stopped short gets the same report, with what is left and how much it needs. It goes on when they type `! mandate on <file>` again, after `! mandate limit <run> <M>` if the limit was the reason.

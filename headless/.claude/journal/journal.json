@@ -12,7 +12,7 @@
       "stopped after a failure": "^SILENT .*nothing running.*(steps: |last seen FAIL)",
       "owner stepped in": "^interrupt$|refused by owner$",
       "long wait on a job": "^SILENT .*job\\(s\\) running",
-      "trouble under a mandate": "^run \\S+ (stuck|alarm|acceptance failed)$"
+      "trouble under a mandate": "^run \\S+ (stuck|alarm|acceptance failed|stopped)$"
     }
   },
   "mandate": {
@@ -26,16 +26,6 @@
       "br\\s+(?:create|update|close)\\b",
       "spex\\s+(?:ingest|register)\\b"
     ],
-    "writes": {
-      "commands": [
-        "(?:tee|touch|rm|mv|truncate|dd|sed\\s+(?:-\\S+\\s+)*-\\w*i\\S*)\\s[^;&|\\n]*{name}",
-        "(?:cp|ln|install|rsync)\\s[^;&|\\n]*{name}(?:/[^\\s;&|]*)?[\\\"']?\\s*(?:$|[;&|)])"
-      ],
-      "anywhere": [
-        ">\\|?\\s*[\\\"']?[^\\s\\\"'<>;&|]*{name}",
-        "(?:open|Path)\\([^\\n]*{name}[^\\n]*(?:,\\s*(?:mode\\s*=\\s*)?[\\\"'][wax]|\\.write_(?:text|bytes)|\\.touch)"
-      ]
-    },
     "launch": ["Agent", "Workflow", "SendMessage"],
     "models": ["opus", "sonnet", "haiku", "fable"],
     "helpers": ["web-fetch"],
