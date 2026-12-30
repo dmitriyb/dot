@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Tests of headless/.local/bin/miss-review on generated transcripts. usage: test_miss_review.py [<miss-review>]
 Prints each mismatch, exit 1 on any."""
-import datetime, json, os, shutil, subprocess, sys, tempfile, time
+import datetime, json, os, re, shutil, subprocess, sys, tempfile, time
 DOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", ".."))
 BIN, CONF = os.path.join(DOT, "headless", ".local", "bin"), os.path.join(DOT, "headless", ".claude", "journal")
 CMD = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else os.path.join(BIN, "miss-review")
@@ -17,17 +17,22 @@ def check(name, got, want):
         print(f"FAIL {name}\n  got  {got!r}\n  want {want!r}")
 
 
+now = lambda: datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
 class World:
     def __init__(self, tmp, name, window=None, **excerpt):
         self.root, self.n = os.path.join(tmp, name), 0
         os.makedirs(self.root + "/bin")
-        for f in ("journal", "progress", "mandate"):
+        for f in ("journal", "progress", "mandate", "miss"):
             shutil.copy(os.path.join(BIN, f), self.root + "/bin/" + f)
         shutil.copy(CMD, self.root + "/bin/miss-review")
         cfg = json.load(open(os.path.join(CONF, "journal.json")))
         cfg.update(transcripts=self.root + "/projects", journals=self.root + "/journal", runs=self.root + "/runs", misses=self.root + "/misses.jsonl", corrections=self.root + "/state/corrections.jsonl")
         cfg["excerpt"].update(excerpt)
-        cfg["review"]["window"] = window or cfg["review"]["window"]
+        cfg["review"].update(window=window or cfg["review"]["window"], rules=[self.root + "/rules.md"])
+        with open(self.root + "/rules.md", "w") as f:
+            f.write("# Rules\n- Every number is read twice.\n- Steps go in order.\n")
         json.dump(cfg, open(self.root + "/journal.json", "w"))
 
     def line(self, sid, at, type, **k):
@@ -52,9 +57,9 @@ class World:
         self.line(sid, at, "assistant", message={"id": f"m{self.n}", "content": [], "usage": {"output_tokens": tokens}})
         self.line(sid, at, "system", subtype="turn_duration", durationMs=1)
 
-    def mark(self, sort, id, at, made=None, by="owner", sid=A, state="explained", **k):
+    def mark(self, sort, id, at, made=None, by="owner", sid=A, state="explained", text="", **k):
         with open(self.root + "/misses.jsonl", "a") as f:
-            f.write(json.dumps({"event": sort, "id": id, "at": at, "session": A, "by": by, "text": f"text of {id}"}) + "\n")
+            f.write(json.dumps({"event": sort, "id": id, "at": at, "session": A, "by": by, "text": text or f"text of {id}"}) + "\n")
             if state != "open":
                 f.write(json.dumps({"event": state, "id": id, "at": at, "where": [sid, made or at], **k}) + "\n")
 
@@ -75,13 +80,19 @@ class World:
         for state, at in steps:
             self.log(at, "fix", kind=group, state=state, **({"when": f"w {id}", "text": f"text of {id}", "breaks": []} if state == "proposed" else {"id": id}))
 
-    def replies(self, text, sid=A, **k):
-        """The owner writes now, after everything recorded so far."""
+    def writes(self, type, text, sid=A, **k):
+        """Someone writes now, after everything recorded so far."""
         self.n += 1
         time.sleep(0.002)
         with open(f"{self.root}/projects/{'-work-alpha' if sid == A else '-work-beta'}/{sid}.jsonl", "a") as f:
-            f.write(json.dumps({"type": "user", "uuid": f"u{self.n}", "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z"), "message": {"content": text}, "origin": {"kind": "human"}, **k}) + "\n")
+            f.write(json.dumps({"type": type, "uuid": f"u{self.n}", "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z"), "message": {"content": text}, **k}) + "\n")
         time.sleep(0.002)
+
+    def replies(self, text, sid=A, **k):
+        self.writes("user", text, sid, **{"origin": {"kind": "human"}, **k})
+
+    def shows(self, text):
+        self.writes("assistant", [{"type": "text", "text": text}])
 
     def then(self):
         return self.call("table")[1].splitlines()[-1]
@@ -91,10 +102,18 @@ class World:
         rows = [[c.strip() for c in l.strip("|").split("|")] for l in self.call("table")[1].splitlines() if l.startswith("|")][2:]
         return {r[3].strip("`").split()[1]: r[2] for r in rows if (r[1] != "0") and int(r[1]) == len(r[2].split()) or r[1] != "0" and "wrong count"}
 
-    def offer(self, kind, **k):
-        """A proposal; a field given as None is left out."""
-        o = {"when": "w", "do": "a hook", "instead": "i", "untried": "u", "breaks": [], **k}
-        return self.call("fix", kind, "proposed", stdin=json.dumps({f: v for f, v in o.items() if v is not None}))
+    def card(self, when="w", do="a hook", instead="by hand", form="rule", where="f", rule="", **k):
+        return f"I offer:\n> **When** {when}, do {do}, instead of {instead}.\n| Where | `{form}: {where}` |\n| Stood already | {rule} |"
+
+    def offer(self, kind, show=True, **k):
+        """A proposal, and the message that shows it to the owner; a field given as None is left out."""
+        misses = re.findall(r"^(m\d+) by", self.call("show", kind)[1], re.M)
+        o = {"form": "rule", "where": "f", "when": "w", "do": "a hook", "instead": "by hand", "rule": "", "catches": {}, "untried": "u", "breaks": [], **k}
+        o.setdefault("lets", {i: "text only" for i in misses if i not in (o["catches"] or {})})
+        out = self.call("fix", kind, "proposed", stdin=json.dumps({f: v for f, v in o.items() if v is not None}))
+        if show and not out[0]:
+            self.shows(self.card(**o))
+        return out
 
     def call(self, *a, stdin=""):
         r = subprocess.run([sys.executable, self.root + "/bin/miss-review", *a], input=stdin, capture_output=True, text=True, env={**os.environ, "JOURNAL_CONFIG": self.root + "/journal.json", "CLAUDE_CODE_SESSION_ID": A})
@@ -191,41 +210,70 @@ with tempfile.TemporaryDirectory() as tmp:
           (1, "miss-review: guesses has no outcome yet; record what the owner said, or put it off with the owner's words"), 1, 1, "Next: the group guesses is under discussion and has no outcome; miss-review next shows it again"))
     w.replies("yes")
     check("an outcome needs a proposal", w.call("fix", "guesses", "agreed", "yes"), (1, "miss-review: nothing was proposed for guesses in this discussion"))
-    needs = "miss-review: the object needs when, do, instead, untried, all non-empty, and the list breaks"
-    for name, k in {"no situation": {"when": " "}, "no change": {"do": None}, "nothing said of where it is untried": {"untried": None}, "no usual way": {"instead": ""}, "a number": {"when": 1}, "not held against anything": {"breaks": None}, "breaks in words": {"breaks": "none"}, "one more field": {"x": "y"}, "empty words of the owner": {"owner": " "}}.items():
+    needs = "miss-review: the object needs form, where, when, do, instead, untried, all non-empty, rule, the lists by mark catches and lets, and the list breaks"
+    for name, k in {"no situation": {"when": " "}, "no change": {"do": None}, "nothing said of where it is untried": {"untried": None}, "no usual way": {"instead": ""}, "a number": {"when": 1}, "no place": {"where": ""}, "no word on the rules": {"rule": None}, "a rule that is no text": {"rule": 1}, "catches in words": {"catches": "all", "lets": {}}, "a mark let through without a reason": {"lets": {"m1": "", "m2": "x"}}, "not held against anything": {"breaks": None}, "breaks in words": {"breaks": "none"}, "one more field": {"x": "y"}, "empty words of the owner": {"owner": " "}}.items():
         check(f"a proposal with {name}", w.offer("guesses", **k), (1, needs))
     check("a proposal that is a list", w.call("fix", "guesses", "proposed", stdin="[]"), (1, needs))
     check("a proposal that is not JSON", w.call("fix", "guesses", "proposed", stdin="x")[1].startswith("miss-review: not a JSON object"), True)
-    text = "When w: a hook, instead of i. Not tried: u"
-    seen = w.offer("guesses", breaks=["g1"])[1].splitlines()
-    check("a proposal is linked to the marks it answers", (seen[0].split(", proposed ")[0], seen[0].split(": ", 1)[1], seen[1:]), ("c1 for guesses", text, ["  answers: m1 m2 g1", "  would break: g1"]))
+    both = {"m1": "the hook sees it", "m2": "so here"}
+    for name, k, want in (("an unknown form", {"form": "hope"}, "a form is one of script, process, rule, remove, watch"), ("a mark left out", {"lets": {"m1": "x"}}, "each miss stands once, in catches or in lets: m1 m2"), ("a mark on both sides", {"form": "script", "catches": both, "lets": {"m1": "x"}}, "each miss stands once, in catches or in lets: m1 m2"),
+                          ("a method among them", {"lets": {"m1": "x", "m2": "x", "g1": "x"}}, "each miss stands once, in catches or in lets: m1 m2"), ("a rule nobody wrote", {"rule": "Every number is read three times."}, "that rule does not stand in the owner's rules; copy the line, or a part of it that is long enough"),
+                          ("new words for a rule that was broken", {"rule": "Every number is  read twice."}, "that rule already stood and was broken, so another wording is no correction. Offer a script or a process that would have caught it, or remove or watch it"), ("a removal of nothing", {"form": "remove"}, "name the rule that goes"),
+                          ("a script that catches none", {"form": "script"}, "it would have stopped none of these mistakes by itself, so it is no correction for this group"), ("a process that catches none", {"form": "process", "rule": "Steps go in order."}, "it would have stopped none of these mistakes by itself, so it is no correction for this group"),
+                          *((f"a {f} that catches", {"form": f, "catches": {"m1": "x"}, "rule": r}, "a text or a count stops nothing by itself; its marks stand in lets") for f, r in (("rule", ""), ("watch", ""), ("remove", "Steps go in order.")))):
+        check(f"no correction: {name}", w.offer("guesses", **k), (1, "miss-review: " + want))
+    seen = w.offer("guesses", show=False, form="script", rule="number is read twice", catches={"m1": "the hook sees it"}, lets={"m2": "no hook there"}, breaks=["g1"])[1].splitlines()
+    check("a proposal shows what holds it and what it catches", (seen[0].split(", proposed ")[0], seen[1:]), ("c1 for guesses", ["  when: w", "  do: a hook", "  instead of: by hand", "  where: script: f", "  held by: a script", "  the rule that stood already: number is read twice", "  catches by itself: m1, the hook sees it", "  does not catch: m2, no hook there", "  untried: u", "  answers: m1 m2 g1", "  would break: g1"]))
     early = lambda out: (out[0], out[1].split(" after ")[0], out[1].split("; ")[-1])
     no = (1, "miss-review: the owner did not write that in this session", "copy a whole message, or at least 12 characters of one")
-    check("an answer from before the proposal is none", early(w.call("fix", "guesses", "agreed", "yes")), no)
+    unseen = lambda do="a hook", rule=" | number is read twice", form="script": (1, f"miss-review: the reply they answered does not hold this correction word for word: w | {do} | by hand | {form}: f{rule}. If it held another wording that they agreed to, record that one, and do not ask again. If it held none, their words were to something else: show this one")
+    whole = lambda out: (out[0], out[1].split(" after ")[0], out[1].split("; ")[-1])
+    none = (1, "miss-review: the owner did not write that in this session", "copy a whole message")
+    check("a yes to what was never shown", w.call("fix", "guesses", "agreed", "yes"), unseen())
+    script = {"form": "script", "rule": "number is read twice"}
+    for field in ("when", "do", "instead", "where", "form", "rule"):
+        w.shows(w.card(**{**script, field: "else"}) + " Now, which one?"), w.replies("yes")
+        check(f"to one with another {field}", w.call("fix", "guesses", "agreed", "yes"), unseen())
+    w.replies(w.card(**script)), w.shows("Yes?"), w.replies("yes")
+    check("in the owner's own words only", w.call("fix", "guesses", "agreed", "yes"), unseen())
+    w.shows(w.card(**script))
+    check("or shown only afterwards", w.call("fix", "guesses", "agreed", "yes"), unseen())
+    w.replies("No, that is wrong"), w.shows("Then I drop it. May I read the test first?"), w.replies("yes")
+    check("a yes to a later question", w.call("fix", "guesses", "agreed", "yes"), unseen())
+    w.shows(w.card(**script)), w.replies("I do not agree to this text")
+    check("a part that leaves out the not", whole(w.call("fix", "guesses", "agreed", "agree to this text")), none)
     w.says(A, "02T10:01", "x"), w.replies("Yes, but only for reports that leave this machine"), w.replies("said in the other session", sid=B), w.replies("another agent agrees with it", origin={"kind": "peer"}), w.replies(" ")
     for name, words in (("invented", "yes, for everything"), ("a few letters of a message", "Yes"), ("said elsewhere", "said in the other session"), ("another agent's", "another agent agrees with it"), ("empty", " ")):
-        check(f"no words of the owner: {name}", early(w.call("fix", "guesses", "agreed", words)), no)
-    check("a reworked proposal follows the first", w.offer("guesses", do="a check")[1].splitlines()[2], "  came after: c1")
-    check("and needs its own answer", early(w.call("fix", "guesses", "agreed", "only for reports that leave")), no)
-    w.replies("да")
+        check(f"no words of the owner: {name}", whole(w.call("fix", "guesses", "agreed", words)), none)
+    check("a reworked proposal follows the first", "  came after: c1" in w.offer("guesses", do="a check", show=False)[1].splitlines(), True)
+    check("and the answer to the first is none to it", w.call("fix", "guesses", "agreed", "Yes, but only for reports that leave this machine"), unseen("a check", "", "rule"))
+    w.shows(w.card(do="a check of all")), w.replies("miss: and this again is wrong\ngood: да")
+    marked = (1, "miss-review: with these words the owner marked a mistake; they are no answer")
+    check("a mistake the owner marked is no answer", [w.call("fix", "guesses", how, words) for how, words in (("agreed", "miss: and this again is wrong\ngood: да"), ("declined", "and this again is wrong"), ("later", "and this again is wrong"))], [marked] * 3)
+    for id, text in (("m9", "отложил задачи"), ("m10", "нет"), ("g9", "да")):
+        w.mark(id[0] == "g" and "good" or "miss", id, now(), text=text), w.mark("withdrawn", id, now(), state="open")
+    w.shows(w.card(do="a check of all")), w.replies("<bash-input>ls</bash-input>"), w.shows("Noted."), w.replies("hm"), w.replies("да"), w.replies("and go on"), w.replies("<bash-input>ls</bash-input>"), w.shows("Then I record it.")
+    check("one yes is enough, though the text was recorded after it", w.offer("guesses", do="a check of all", show=False)[0], 0)
     code, out = w.call("fix", "guesses", "agreed", "да")
-    check("a short answer counts as a whole message", (code, out.startswith("c2 for guesses, proposed "), ", agreed " in out, out.splitlines()[-1]), (0, True, True, "Next: miss-review next, 1 to go through: slow"))
-    check("the marks are reviewed, the correction waits for its switch", w.table(), {"new": "m3 m4 m5 m6", "in-groups": "m3 m5", "singles": "m4 m6", "groups": "slow", "agreed": "c2"})
+    check("a short answer counts as a whole message", (code, out.splitlines()[:4], out.splitlines()[3].startswith("c3 for guesses, proposed ") and ", agreed " in out, out.splitlines()[-1]), (0, ["Right after these words the owner wrote: and go on", "If that takes them back, miss-review fix <group> off with it.", "", out.splitlines()[3]], True, "Next: miss-review next, 1 to go through: slow"))
+    check("the marks are reviewed, the correction waits for its switch", w.table(), {"new": "m3 m4 m5 m6", "in-groups": "m3 m5", "singles": "m4 m6", "groups": "slow", "agreed": "c3"})
     check("reviewed ones can still be read", w.call("show", "reviewed")[1].count("group guesses"), 3)
     w.call("next"), w.replies("not today")
     check("a group is put off with the owner's words", (early(w.call("fix", "slow", "later", "not now")), w.call("fix", "slow", "later", "not today")), (no, (0, "slow: put off\nNext: show the owner the singles, miss-review show singles, then miss-review done")))
-    check("and does not come again in this review", (w.table(), w.call("next")[1]), ({"new": "m3 m4 m5 m6", "singles": "m4 m6", "later": "m3 m5", "agreed": "c2"}, "Next: show the owner the singles, miss-review show singles, then miss-review done"))
+    check("and does not come again in this review", (w.table(), w.call("next")[1]), ({"new": "m3 m4 m5 m6", "singles": "m4 m6", "later": "m3 m5", "agreed": "c3"}, "Next: show the owner the singles, miss-review show singles, then miss-review done"))
     check("a mark joined with it brings it back", (w.call("kind", "slow", "m6"), w.table()["groups"]), ((0, "slow: m3 m5 m6"), "slow"))
     w.call("next"), w.offer("slow"), w.replies("no, leave it")
-    check("declined is an outcome too", (w.call("fix", "slow", "declined", "no, leave it")[0], w.table()), (0, {"new": "m4", "singles": "m4", "agreed": "c2"}))
+    check("declined is an outcome too", (w.call("fix", "slow", "declined", "no, leave it")[0], w.table()), (0, {"new": "m4", "singles": "m4", "agreed": "c3"}))
     w.replies("fixed in the code, forget it"), w.call("start")
-    check("a mark corrected in place is closed with the owner's words", (early(w.call("close", "m4", "words from before the review")), w.call("close", "m4", "fixed in the code"), w.table()), (no, (0, "closed: m4"), {"agreed": "c2"}))
-    check("the review ends", (w.call("done"), w.then()), ((0, "the review is closed; marks made from now on are new in the next one"), "No review is open: miss-review start"))
+    check("a mark corrected in place is closed with the owner's words", (early(w.call("close", "m4", "words from before the review")), w.call("close", "m4", "fixed in the code"), w.table()), (no, (0, "closed: m4"), {"agreed": "c3"}))
+    code, out = w.call("done")
+    check("the review ends with the work it leaves", (code, out.splitlines()[:4], out.count(" for "), w.then()), (0, ["the review is closed; marks made from now on are new in the next one", "", "WORK IT LEAVES, each a task of its own that begins on the owner's go", out.splitlines()[3]], 1, "No review is open: miss-review start"))
+    check("which is what was agreed and does not run yet", out.splitlines()[3].startswith("c3 for guesses, proposed "), True)
     check("nothing goes on without a review, though nothing is left to sort", [w.call(a) for a in ("next", "done")], [(1, "miss-review: No review is open: miss-review start")] * 2)
-    check("nothing of it comes up again", (w.call("start")[1].splitlines()[-1], w.table()), ("Next: show the owner the singles, miss-review show singles, then miss-review done", {"agreed": "c2"}))
+    check("nothing of it comes up again", (w.call("start")[1].splitlines()[-1], w.table()), ("Next: show the owner the singles, miss-review show singles, then miss-review done", {"agreed": "c3"}))
     later = lambda id, **k: w.mark("miss", id, "2099-01-01T10:00:00.000Z", "2099-01-01T09:00:00.000Z", **k)
     later("m7"), w.call("kind", "slow", "m7")
-    check("a new mark opens its group again, with its history", (w.table(), "REVIEWED BEFORE" in w.call("next")[1], ", declined " in w.call("next")[1]), ({"new": "m7", "in-groups": "m7", "groups": "slow", "agreed": "c2"}, True, True))
+    check("a new mark opens its group again, with its history", (w.table(), "REVIEWED BEFORE" in w.call("next")[1], ", declined " in w.call("next")[1]), ({"new": "m7", "in-groups": "m7", "groups": "slow", "agreed": "c3"}, True, True))
 
     w = World(tmp, "one case")
     w.owner(A, "02T10:00", "make it a rule, as I said long ago")
@@ -241,6 +289,158 @@ with tempfile.TemporaryDirectory() as tmp:
     w.replies("yes"), w.call("fix", "guesses", "agreed", "yes")
     w.miss("m6", "03T12:00", made="02T10:50"), w.call("kind", "guesses", "m6")
     check("a group the owner once made a rule for comes up with every new mark", w.table()["groups"], "guesses")
+
+    w = World(tmp, "a rule that stood")
+    w.owner(A, "02T10:00"), w.miss("m1", "03T10:00", made="02T10:30"), w.miss("m2", "03T11:00", made="02T10:40", sid=B)
+    w.call("start"), w.call("kind", "guesses", "m1", "m2"), w.call("next")
+    out = w.offer("guesses", form="watch", rule="Every number is read twice.")[1]
+    check("it may be watched, and the text says that nothing holds it", ("  held by: nothing, returns are counted" in out.splitlines(), "  catches by itself: none of the marks" in out.splitlines()), (True, True))
+    w.replies("yes, count them"), w.call("fix", "guesses", "agreed", "yes, count them")
+    check("watching starts with the yes", w.table()["on"], "c1")
+    w.call("done"), w.mark("miss", "m3", "2099-01-01T10:00:00.000Z", "2026-01-01T09:00:00.000Z"), w.mark("miss", "m4", now(), now()), w.call("start"), w.call("kind", "guesses", "m3", "m4")
+    check("a return is counted from then on", (w.table()["returned"], w.table()["groups"]), ("c1", "guesses"))
+    w.call("next"), w.offer("guesses", form="process", catches={"m1": "x"}, rule="Every number is read twice."), w.replies("fine, do that"), w.call("fix", "guesses", "agreed", "fine, do that")
+    check("what was agreed waits", (w.table()["agreed"], "groups" in w.table()), ("c2", False))
+    w.replies("no, drop that one")
+    check("with two of them the command asks which", w.call("fix", "guesses", "off", "no, drop that one"), (1, "miss-review: say which one the owner means: c1 on, c2 agreed"))
+    code, out = w.call("fix", "c2", "off", "no, drop that one")
+    check("it can be withdrawn before it ever ran", (code, out.startswith("c2 for guesses"), "agreed" in w.table(), w.table()["groups"], w.table()["in-groups"], w.table()["on"]), (0, True, False, "guesses", "m3 m4", "c1"))
+    w.replies("good morning, go on")
+    check("and is not switched on without a new yes", w.call("fix", "c2", "on", "good morning, go on"), (1, "miss-review: c2 has no correction that is agreed"))
+    w.replies("the watching may end"), w.call("fix", "c1", "off", "the watching may end")
+    check("a watch ended in a later review leaves its marks reviewed", w.table()["in-groups"], "m3 m4")
+    w.miss("m5", "05T10:00", cause="m1 had already shown it, as m99 did"), w.miss("m6", "05T10:00"), w.miss("m7", "05T10:00", cause="like m6")
+    check("a mark that names those of a group is no single", w.call("single", "m5"), (1, "miss-review: m5 itself names m1 of guesses: put it there, or, if something else let it through, into a group of its own"))
+    check("nor among others, and then none is put away", (w.call("single", "m6", "m5")[0], w.table()["unsorted"]), (1, "m5 m6 m7"))
+    check("one that names a single is", w.call("single", "m6", "m7")[0], 0)
+    check("a group of its own is allowed", w.call("kind", "elsewhere", "m5")[0], 0)
+    check("the sorting shows what let the known ones through", "  m5: m1 had already shown it, as m99 did" in w.call("start")[1] or w.miss("m8", "06T10:00") or "  m5: m1 had already shown it, as m99 did" in w.call("start")[1], True)
+
+    def opened(name, **k):
+        w = World(tmp, name)
+        w.owner(A, "02T10:00"), w.miss("m1", "03T10:00", made="02T10:30"), w.miss("m2", "03T11:00", made="02T10:40", sid=B), w.call("start"), w.call("kind", "guesses", "m1", "m2"), w.call("next")
+        return w
+
+    def agree(w, words, **k):
+        w.offer("guesses", **k), w.replies(words)
+        return w.call("fix", "guesses", "agreed", words)[0]
+
+    fresh = lambda w, *ids, **k: [w.mark("miss", i, now(), now(), **k) for i in ids] and w.call("kind", "guesses", *ids)
+    covers = lambda w, catches={}, lets={}, **k: w.call("fix", "guesses", "covers", stdin=json.dumps({"catches": catches, "lets": lets, **k}))
+    both = {"m1": "x", "m2": "x"}
+
+    w = opened("the owner's rules")
+    for name, k, want in (("a line of them as a process", {"form": "process", "where": "~/x/Rules.md, the line on numbers", "catches": both}, "a line in the owner's rules is a text, whoever writes it: its form is rule, remove or watch. For a hook or a step that only guards or reads that file, put the hook or the skill in where"), ("a letter as a rule", {"form": "remove", "rule": "e"}, "that rule does not stand in the owner's rules; copy the line, or a part of it that is long enough")):
+        check(f"no correction: {name}", w.offer("guesses", **k), (1, "miss-review: " + want))
+    check("a whole line may be copied with its dash", w.offer("guesses", form="remove", rule="- Steps go in order.")[0], 0)
+
+    w = opened("a watch taken back")
+    agree(w, "yes, count them", form="watch"), w.replies("no, I take it back")
+    check("the group comes up again in the same review", (w.call("fix", "guesses", "off", "no, I take it back")[0], w.table()["groups"], w.table()["in-groups"]), (0, "guesses", "m1 m2"))
+
+    w = opened("a mark after the yes")
+    check("nothing to cover before a yes", covers(w), (1, "miss-review: guesses has no agreed correction that waits; miss-review next"))
+    agree(w, "yes, do it", form="script", catches=both)
+    check("nor without a new mark", covers(w), (1, "miss-review: guesses has no marks from after the yes"))
+    fresh(w, "m3")
+    check("it brings the group back", (w.call("done")[0], w.table()["groups"]), (1, "guesses"))
+    w.call("next")
+    check("one that would not be stopped is for the owner", covers(w, lets={"m3": "x"}), (1, "miss-review: the agreed correction would not stop them, so the owner decides: miss-review next"))
+    check("each stands once", covers(w), (1, "miss-review: each miss stands once, in catches or in lets: m3"))
+    needs = (1, "miss-review: the object needs the lists by mark catches and lets")
+    check("and is told how", [covers(w, catches={"m3": " "}), covers(w, more=1), covers(w, lets="none")], [needs] * 3)
+    code, out = covers(w, catches={"m3": "the same hook"})
+    check("the agreed correction takes it without a new yes", (code, "  catches by itself: m1, x; m2, x; m3, the same hook" in out.splitlines(), "  answers: m1 m2 m3" in out.splitlines(), out.splitlines()[-1], w.table()), (0, True, True, "Next: show the owner the singles, miss-review show singles, then miss-review done", {"agreed": "c1"}))
+    w.replies("no, drop it all"), w.call("fix", "guesses", "off", "no, drop it all")
+    check("withdrawing it brings all of them back", w.table()["in-groups"], "m1 m2 m3")
+
+    w = opened("two on the way")
+    agree(w, "yes, do it", form="script", catches=both), fresh(w, "m3"), w.call("next"), agree(w, "the better one", form="script", do="better", catches={**both, "m3": "x"})
+    check("work that a later correction took over is not left", (w.table()["agreed"], w.call("done")[1].count(" for guesses")), ("c2", 1))
+    w.replies("back to the first"), w.call("fix", "c2", "off", "back to the first")
+    check("without the later one it waits again", (w.table()["agreed"], w.table()["in-groups"]), ("c1", "m3"))
+    w.replies("it runs now"), w.call("fix", "guesses", "on", "it runs now")
+    check("covering ends when it runs", covers(w, catches={"m3": "x"}), (1, "miss-review: guesses has no agreed correction that waits; miss-review next"))
+    w.call("start"), w.call("next"), agree(w, "yes, count them", form="watch")
+    check("watching replaces no script that runs", w.table()["on"], "c1 c3")
+    fresh(w, "m4")
+    check("a return under a watch is for the owner", covers(w, lets={"m4": "x"}), (1, "miss-review: guesses has a mistake that came back or was caused by its correction, and that is for the owner: miss-review next"))
+    w.miss("m5", "04T10:00"), w.miss("m6", "04T10:00", cause="as in m5"), w.call("single", "m6")
+    check("a single is sorted again when what it names gets a group", ("unsorted" in w.table(), w.call("kind", "guesses", "m5")[0], w.table()["unsorted"], w.call("done")[0]), (True, 0, "m6", 1))
+    w.mark("miss", "m7", now(), now(), text="like m5")
+    check("its own text counts as well as its cause", w.call("single", "m7")[0], 1)
+
+    w = opened("withdrawn out of order")
+    drop = lambda c, words: (w.replies(words), w.call("fix", c, "off", words)[0])[1]
+    no_to = lambda words, **k: (w.call("next"), w.offer("guesses", **k), w.replies(words), w.call("fix", "guesses", "declined", words)[0])[-1]
+    script = lambda *ids: {"form": "script", "catches": {i: "x" for i in ids}}
+    agree(w, "yes, do it", **script("m1", "m2")), fresh(w, "m3"), no_to("no, not for that", **script("m1", "m2", "m3"))
+    check("what was declined later stays so, the rest comes back", (drop("c1", "drop the first"), w.table()["in-groups"]), (0, "m1 m2"))
+    w = opened("three of them")
+    agree(w, "yes, do it", **script("m1", "m2")), fresh(w, "m3"), w.call("next"), agree(w, "the better one", **script("m1", "m2", "m3")), fresh(w, "m4"), no_to("no, not for that", **script("m1", "m2", "m3", "m4"))
+    check("work a withdrawn one took over waits again", (drop("c2", "drop the second"), w.table()["agreed"], w.table()["in-groups"]), (0, "c1", "m3"))
+    w = opened("a script and a watch")
+    agree(w, "yes, do it", **script("m1", "m2")), fresh(w, "m3"), w.call("next"), agree(w, "yes, count them", form="watch"), drop("c1", "drop the script")
+    check("what the watch covers stays reviewed", "in-groups" in w.table(), False)
+    check("until it is taken back too", (drop("c2", "and the counting"), w.table()["in-groups"]), (0, "m1 m2 m3"))
+    w.replies("good morning all")
+    check("then nothing of it can be switched on", w.call("fix", "guesses", "on", "good morning all")[0], 1)
+    w = opened("an earlier script starts under a watch")
+    agree(w, "yes, do it", **script("m1", "m2")), fresh(w, "m3"), w.call("next"), agree(w, "yes, count them", form="watch"), w.replies("the script runs now"), w.call("fix", "c1", "on", "the script runs now")
+    check("the later watch counts on", w.table()["on"], "c1 c2")
+    w = opened("two watches")
+    agree(w, "yes, count them", form="watch"), w.call("done"), w.call("start"), fresh(w, "m3"), w.call("next"), agree(w, "count anew", form="watch", do="count more"), drop("c2", "leave the first")
+    check("the first watch counts on", (w.table()["on"], w.table()["returned"], w.table()["in-groups"]), ("c1", "c1", "m3"))
+    w = opened("two ways to go on")
+    agree(w, "yes, do it", **script("m1", "m2")), w.replies("it runs now"), w.call("fix", "guesses", "on", "it runs now"), w.replies("and off again"), w.call("fix", "guesses", "off", "and off again"), fresh(w, "m3"), w.call("next"), agree(w, "the better one", **script("m1", "m2", "m3")), w.replies("switch it on now")
+    check("switching on asks which one as well", w.call("fix", "guesses", "on", "switch it on now"), (1, "miss-review: say which one the owner means: c1 off, c2 agreed"))
+    w.log("05T10:00", "kind", kind="other", misses=["m1", "m2"]), w.was("c3", "other", ("proposed", "05T10:00"), ("agreed", "05T10:01"))
+    check("every piece of work is left at the end", [l.split(",")[0] for l in w.call("done")[1].splitlines() if " for " in l], ["c2 for guesses", "c3 for other"])
+
+    w = opened("words of consent")
+    w.offer("guesses", when="any **count** is\n> given", do="open `it`")
+    w.replies("Yes, agreed. miss: you asked me twice\nmiss: and the table was too long")
+    check("a yes copied with the marks below it is one", w.call("fix", "guesses", "agreed", "Yes, agreed. miss: you asked me twice\nmiss: and the table was too long")[0], 0)
+    w = opened("taken back at once")
+    w.offer("guesses"), w.replies("yes, do it"), w.replies("no wait, I take that back"), w.call("fix", "guesses", "agreed", "yes, do it")
+    check("the words the command shows are enough to take it back", (w.call("fix", "guesses", "off", "no wait, I take that back")[0], w.table()), (0, {"new": "m1 m2", "in-groups": "m1 m2", "groups": "guesses"}))
+    w = opened("a mark between the offer and the yes")
+    w.offer("guesses", **script("m1", "m2")), w.replies("yes, do it"), fresh(w, "m3"), w.call("fix", "guesses", "agreed", "yes, do it")
+    check("the yes does not cover it", (w.table()["in-groups"], covers(w, catches={"m3": "x"})[0], "in-groups" in w.table()), ("m3", 0, False))
+    w = opened("a mark between the offer and the no")
+    w.offer("guesses"), w.replies("no, leave it"), fresh(w, "m3"), w.call("fix", "guesses", "declined", "no, leave it")
+    check("nor does the no, though such a group waits for more cases", w.table(), {"new": "m3", "in-groups": "m3", "groups": "guesses"})
+    w = opened("a group without marks")
+    agree(w, "yes, do it", **script("m1", "m2")), w.call("kind", "other", "m1", "m2"), w.replies("it runs now")
+    check("its correction can still be switched on", (w.call("fix", "c1", "on", "it runs now")[0], w.table()["on"]), (0, "c1"))
+    w.mark("miss", "m5", now(), now()), w.call("kind", "slow", "m5"), w.replies("the hook made it wait")
+    check("a mistake it caused brings it up", (w.call("caused", "c1", "m5", "it waited", "the hook made it wait")[0], w.table()["groups"]), (0, "other guesses"))
+    w.replies("switch it off now")
+    check("and off", (w.call("fix", "guesses", "off", "switch it off now")[0], "on" in w.table()), (0, False))
+
+    w = opened("a word that is no mark")
+    w.shows(w.card(when="any\n> `count` is **given**")), w.replies("good"), w.offer("guesses", when="any count is given", show=False)
+    check("good alone is an answer, and marks of emphasis do not count", w.call("fix", "guesses", "agreed", "good")[0], 0)
+    w = World(tmp, "shown too early")
+    w.owner(A, "02T10:00"), w.miss("m1", "03T10:00", made="02T10:30"), w.miss("m2", "03T11:00", made="02T10:40", sid=B), w.call("start"), w.call("kind", "guesses", "m1", "m2"), w.shows(w.card()), w.call("next"), w.replies("yes, go on"), w.offer("guesses", show=False)
+    check("a text from before the group was opened is not what they answered", w.call("fix", "guesses", "agreed", "yes, go on"), unseen(rule="", form="rule"))
+
+    w = opened("a rule in a mark")
+    w.miss("m9", "04T10:00"), w.call("kind", "alone", "m9"), w.replies("no, not that"), w.offer("guesses"), w.call("fix", "guesses", "declined", "no, not that"), w.replies("miss: again, make it a rule at once"), w.call("next", "alone")
+    check("a mark may ask for a rule", w.offer("alone", owner="make it a rule at once")[0], 0)
+    w.replies("Yes, do it.\ngood: this way of showing it")
+    check("a yes with a mark below it is one", w.call("fix", "alone", "agreed", "Yes, do it.")[0], 0)
+
+    w = World(tmp, "an open discussion of the old version")
+    w.owner(A, "02T10:00"), w.miss("m1", "03T10:00"), w.miss("m2", "03T10:00", sid=B), w.log("04T10:00", "review", session=A), w.log("04T10:00", "kind", kind="guesses", misses=["m1", "m2"]), w.log("04T10:01", "shown", kind="guesses"), w.was("c1", "guesses", ("proposed", "04T10:02")), w.replies("yes, do it")
+    check("its proposal is made again", w.call("fix", "guesses", "agreed", "yes, do it"), (1, "miss-review: nothing was proposed for guesses in this discussion in the present form; propose it again"))
+
+    w = World(tmp, "find")
+    w.owner(A, "02T10:00", "is it all checked"), w.says(A, "02T10:01", "All rules\nare CHECKED now"), w.says(B, "03T10:00", "checked in part"), w.bash(B, "03T10:01", "checked")
+    span = ("--from", "2026-01-01")
+    check("what the assistant said, and only that", w.call("find", "rules are checked|in part", *span), (0, "FOUND: 2\n2026-01-02 10:01 aaaaaaaa All rules are CHECKED now\n2026-01-03 10:00 bbbbbbbb checked in part"))
+    check("in a project or a period", [w.call("find", "checked", *span, *a)[1].splitlines()[0] for a in (("beta",), ("aaaa",), ("--to", "2026-01-02"))], ["FOUND: 1", "FOUND: 1", "FOUND: 0"])
+    check("a pattern that is none", w.call("find", "(", *span)[1].startswith("miss-review: not a regular expression"), True)
 
     w = World(tmp, "from before")
     w.owner(A, "02T10:00"), w.miss("m1", "02T11:00", made="02T10:30"), w.miss("m2", "02T11:00", made="02T10:30", sid=B), w.miss("m3", "02T12:00"), w.miss("m4", "12T12:00", sid=B)
@@ -278,7 +478,7 @@ with tempfile.TemporaryDirectory() as tmp:
     check("which brings its group up again", (before, "guesses" in w.table()["groups"].split()), (False, True))
     w.call("start"), w.call("single", "m7"), w.call("next", "guesses"), w.offer("guesses"), w.replies("take it back"), w.call("fix", "guesses", "declined", "take it back")
     check("until the group has an outcome", "guesses" in w.table()["groups"].split(), False)
-    check("off", (w.call("fix", "twice", "off", "take it back"), w.replies("switch it off now"), w.call("fix", "guesses", "off", "switch it off now")[0], "on" in w.table()), ((1, "miss-review: twice has no correction that is on"), None, 0, False))
+    check("off", (w.call("fix", "twice", "off", "take it back"), w.replies("switch it off now"), w.call("fix", "guesses", "off", "switch it off now")[0], "on" in w.table()), ((1, "miss-review: twice has no correction that is on or agreed"), None, 0, False))
     w.replies("on again, please")
     w.good("g8", "03T10:00", sid=B), w.call("kind", "guesses", "g8")
     check("and on again, the last that was agreed", (w.call("fix", "guesses", "on", "on again, please")[0], w.table()["on"]), (0, "c2"))

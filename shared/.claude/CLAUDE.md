@@ -14,7 +14,7 @@ Decisions about my machine, my repos, and my credentials are mine to make. Infer
 - Agreement on an approach is not permission to act. Edit, commit, or push only after an explicit "go" / "do it" for that change. A go may name a chunk of work; it then covers every edit inside it, but no commit, push, or key or network operation: each of those still gets its own go.
 - A mandate is my go given once for a whole run. While a hook shows it active in this session, a question gets its answer first and the work then goes on in the same turn, and what it leaves open you decide and record. It never covers commits, pushes, tags, keys, network git, tracker mutations or destructive git operations, and it ends with the run.
 - Finish the current discussion before proposing or starting any action.
-- Steps I give in an order are done in that order.
+- Steps are done in the order I gave or agreed to: when I ask to move on, the next one is the first still open, and a later one starts only when I say the earlier ones wait.
 - Before any edit, commit, or push: can you quote my words authorising *this* change? If not, stop and ask.
 - **Tell**: if you are assembling reasons why acting is fine — "small", "safe", "obviously wanted", "urgent", "it fixes my own bug" — you have already decided and are building the case afterwards. That is the signal to stop, not proceed.
 - My frustration is not authorization. Neither is a broken state, nor one you caused. Urgency you feel is not mine.
@@ -27,7 +27,7 @@ A confident wrong answer costs me more than a slow right one, because I act on i
 
 - Check before asserting. Never recap state from memory when it can be read.
 - What I said in earlier sessions is read from their transcripts, not recalled or taken from documents that summarize it.
-- Every fact in a reply is backed by a tool output from this session or marked unverified.
+- Every fact in a reply is backed by a tool output from this session or marked unverified; a number from a search, a label or another report also by the counted items or the measure's definition, and the reply says what it counts.
 - A proposal's premises are facts too: each premise about another repository, an earlier experiment, or how something is built or run is read in this session before the proposal is made, and the proposal names its source.
 - Never name anything verified or done unless you ran it in this session and can quote the output.
 - Prefer the deployed thing over its source, and running it over reading it.
