@@ -4,9 +4,9 @@
 journal build [<session>...]        bring the journals up to date (all sessions by default)
 journal verify [<session>...]       rebuild from the transcripts and compare; exit 1 on any difference
 journal show [--from T] [--to T] [<session>...]   what went wrong or waited, over all sessions, in UTC
-journal hook                        build the session named by a hook's input; never fails the session
+journal hook                        build the session named by a hook's input, or at a session's start show the owner which hooks have failed since the last one; never fails the session
 A session is the start of its id. JOURNAL_CONFIG names another config file."""
-import datetime, fcntl, fnmatch, functools, glob, json, os, re, sys
+import collections, datetime, fcntl, fnmatch, functools, glob, json, os, re, sys
 
 CONFIG = os.environ.get("JOURNAL_CONFIG") or os.path.expanduser("~/.claude/journal/journal.json")
 USAGE = ("input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
@@ -287,13 +287,39 @@ def transcripts(cfg, names):
     return sorted(p for p in found if not names or any(os.path.basename(p).startswith(n) for n in names))
 
 
+def tell(cfg):
+    """Show the owner what errors.log holds since it was last shown, one part for each kind."""
+    log, mark = (os.path.join(cfg["journals"], n) for n in ("errors.log", "errors.shown"))
+    if not os.path.exists(log):
+        return
+    with open(mark, "a+") as m:
+        fcntl.flock(m, fcntl.LOCK_EX)
+        m.seek(0)
+        shown = m.read()
+        shown = int(shown) if shown.isdigit() else 0
+        with open(log, encoding="utf-8", errors="replace") as f:
+            f.seek(shown if shown <= os.path.getsize(log) else 0)
+            kinds = collections.Counter(re.sub(r"^\S+\.jsonl(?= )", "journal", flat(l.partition(" ")[2]))[:cfg["errors"]["chars"]] for l in f.readlines())
+            end = f.tell()
+        first, rest = kinds.most_common(cfg["errors"]["kinds"]), len(kinds) - cfg["errors"]["kinds"]
+        if first:
+            text = "; ".join(f"{n} x {k}" for k, n in first) + (f"; and {rest} more kinds" if rest > 0 else "")
+            print(json.dumps({"systemMessage": f"Failures since the last session: {text}. A hook that failed did not guard or record what it should. All of them: {log}"}, ensure_ascii=False), flush=True)
+        m.truncate(0)
+        m.write(str(end))
+
+
 def hook(cfg):
     """A failure goes to a file that outlives the session, because nobody reads a hook's stderr."""
     path = ""
     try:
-        path = json.load(sys.stdin).get("transcript_path") or ""
-        project = os.path.basename(os.path.dirname(path))
-        if os.path.exists(path) and not any(fnmatch.fnmatch(project, s) for s in cfg["skip_projects"]):
+        d = json.load(sys.stdin)
+        path = d.get("transcript_path") or ""
+        if any(fnmatch.fnmatch(os.path.basename(os.path.dirname(path)), s) for s in cfg["skip_projects"]):
+            return
+        if d.get("hook_event_name") == "SessionStart":
+            tell(cfg)
+        elif os.path.exists(path):
             build(path, cfg, wait=False)
     except Exception as e:
         os.makedirs(cfg["journals"], exist_ok=True)

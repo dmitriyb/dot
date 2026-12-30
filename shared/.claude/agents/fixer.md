@@ -1,6 +1,6 @@
 ---
-name: run-fixer
-description: Changes files and runs the named check until it passes, for one step of a run led by the supervise skill. Launched only by that session or its workflows.
+name: fixer
+description: Changes the files its prompt names and runs the named check until it passes. For bounded work with a check that can fail; Sonnet is enough when the work is mechanical.
 model: opus
 effort: high
 tools: Read, Write, Edit, Bash

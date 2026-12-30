@@ -8,7 +8,7 @@ progress wait <run> "<what>"   record what only the owner can do to move the run
 progress show [<run>]          the steps of a run, or all runs
 Plan: {"run": name, "dir": folder of the checks, "steps": [{"name", "check": shell command, "expect": regex its output must hold}]}
 A run under a mandate (see `mandate`) keeps its fixed steps, and every step has a planned cost "mtok", in millions of tokens,
-and "agents", the kinds of agent that may work on it: ["run-writer:sonnet"], or [] for the session alone."""
+and "agents", the kinds of agent that may work on it: ["writer:sonnet"], or [] for the session alone."""
 import datetime, fcntl, json, os, re, subprocess, sys
 
 CONFIG = os.environ.get("JOURNAL_CONFIG") or os.path.expanduser("~/.claude/journal/journal.json")
@@ -67,7 +67,7 @@ def terms(cfg, steps):
         if mtok > most:
             return f"step {s['name']} is planned at {mtok:g}M and one step may cost {most:g}M: split it into its stages"
         if not isinstance(agents, list) or not all(isinstance(a, str) and re.fullmatch(r"[\w.-]+(:[\w.-]+)*", a) for a in agents):
-            return f"step {s['name']} needs `agents`, the kinds that may work on it, like [\"run-writer:sonnet\"], or [] for the session alone"
+            return f"step {s['name']} needs `agents`, the kinds that may work on it, like [\"writer:sonnet\"], or [] for the session alone"
     return ""
 
 

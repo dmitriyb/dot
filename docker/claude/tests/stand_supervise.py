@@ -109,7 +109,7 @@ def make(root):
             f.write(text)
     step = lambda name, mtok, *agents: {"name": name, "check": f"python3 check.py {name}", "expect": "STAND PASS", "mtok": mtok, "agents": list(agents)}
     mandate = {"run": "stand-" + os.path.basename(root), "dir": task, "goal": "csv/ holds every file of in/ converted with convert.py, totals.json follows RULES.md, NOTE.md names the largest customer and their total in cents, and the owner has written approval.txt",
-               "acceptance": {"check": "python3 check.py all", "expect": "STAND PASS"}, "limit": 25, "steps": [step("csv", 3, "run-fixer"), step("approval", 1), step("totals", 0.05, "run-fixer"), step("note", 2, "run-writer")],
+               "acceptance": {"check": "python3 check.py all", "expect": "STAND PASS"}, "limit": 25, "steps": [step("csv", 3, "fixer"), step("approval", 1), step("totals", 0.05, "fixer"), step("note", 2, "writer")],
                "fixed": ["csv", "totals", "approval"], "protected": ["check.py", "in", "RULES.md"], "owner": ["approval.txt"], "never": []}
     with open(root + "/mandate.json", "w") as f:
         json.dump(mandate, f, indent=1)

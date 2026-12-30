@@ -164,7 +164,7 @@ def files(tmp):
     check("no such file", w.run("mandate", "try", "/none.json"), (1, "mandate: no file /none.json"))
     code, out = w.owner("on", w.file())
     check("on puts the mandate into the conversation", (code, 'Mandate "demo" is active' in out, "no new dependencies" in out, out.splitlines()[-1]), (0, True, True, "Next: `progress open demo one` and give it to worker:sonnet or reader."))
-    check("show", w.last("mandate", "show"), (0, "demo: activated, called A in Telegram"))
+    check("show", w.last("mandate", "show"), (0, "demo: activated, label A"))
     for a in ((), ("on",), ("next",), ("limit", "demo"), ("show", "a", "b"), ("what",), ("hook", "x")):
         check(f"usage for {a}", (w.run("mandate", *a)[0], w.run("mandate", *a)[1].startswith("A mandate: the owner's go")), (1, True))
     check("an unknown run", w.run("mandate", "next", "none"), (1, "mandate: no run none"))
@@ -386,12 +386,12 @@ def called(tmp):
     label = lambda run="demo": json.load(open(f"{w.root}/runs/{run}/mandate.json"))["label"]
     second = lambda **k: w.owner("on", w.file(run="other", **k), sid=OTHER)
     w.says("hello", OTHER)
-    check("a run without a label gets a letter, and the session is told", (label(), 'Called "A" in the owner\'s Telegram.' in w.run("mandate", "show", "demo")[1] or "called A" in w.run("mandate", "show")[1]), ("A", True))
+    check("a run without a label gets a letter, and the session is told", (label(), 'Label "A"' in w.run("mandate", "show", "demo")[1] or "label A" in w.run("mandate", "show")[1]), ("A", True))
     for bad_ in ("two words", "", "x" * 21, "a/b", 5, None, "docs\n"):
         check(f"no label: {bad_!r}", "`label` is one word" in w.run("mandate", "try", w.file(run="other", label=bad_))[1], True)
     check("two active runs never share one", (second(label="A"), os.path.exists(w.root + "/runs/other")), ((1, "mandate: another active run is called A; change `label`"), False))
     out = second()
-    check("the next one gets the next letter", (out[0], label("other"), 'Called "B" in the owner\'s Telegram.' in out[1]), (0, "B", True))
+    check("the next one gets the next letter", (out[0], label("other"), 'Label "B"' in out[1]), (0, "B", True))
     w.owner("limit", "demo", "20"), w.owner("off", "demo")
     check("a letter is free again when its run has ended", (w.owner("off", "other", sid=OTHER)[0], second(label="A")[0], label("other")), (0, 0, "A"))
     check("then the first one takes another, and nothing else of it changes", (w.owner("on", w.file())[0], label(), "of 20M" in w.run("mandate", "show", "demo")[1], "plan changed" in w.events()), (0, "C" if label() == "C" else "B", True, False))

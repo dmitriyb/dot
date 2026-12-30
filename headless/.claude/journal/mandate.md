@@ -9,7 +9,7 @@ Fixed steps, whose checks cannot change: {fixed}
 Files that cannot change: {protected}
 Files only the owner writes: {owner}
 Limit: {limit}M tokens, {spent}M spent.
-Called "{label}" in the owner's Telegram.
+Label "{label}": the only name of this run that may leave this machine.
 {never}
 - A question from the owner gets its answer first, and the work then goes on in the same turn.
 - What the mandate leaves open you decide. A change of steps or costs goes through `progress start <file> "<why>"` and stands in the final report.

@@ -18,15 +18,15 @@ Read what the goal rests on first: the repository, earlier runs of the same kind
 - **Acceptance** is a script with one verdict, and it must fail now. If there is none, writing it is agreed with the owner before the mandate: a run cannot be accepted by the one who did it.
 - **Steps** each leave a file or a passing test that a command can check. A step no command can check is split or reworded.
 - **Large steps** are split into their stages, such as label, write, measure and repair. `try` refuses a step above the cap in `journal.json`: the pace is judged against the cost of the step, so overspend inside a large one shows too late.
-- **Agents** of a step are named in it, as kind and model: `"agents": ["run-writer:sonnet"]`, or `[]` for what this session does alone. Hooks refuse any other. Propose them to the owner with the step:
-  - `run-reader` reads and answers in a form, `run-writer` reads and writes one file, `run-fixer` changes files and runs a check until it passes. They start with a third of the context of a general agent, which counts when there are hundreds.
+- **Agents** of a step are named in it, as kind and model: `"agents": ["writer:sonnet"]`, or `[]` for what this session does alone. Hooks refuse any other. Propose them to the owner with the step:
+  - `reader` reads and answers in a form, `writer` reads and writes one file, `judge` reads and judges by the rules of CLAUDE.md, `fixer` changes files and runs a check until it passes, `reviewer` runs and reads to find what is wrong. The first two start with a fifth of the context of a general agent, `fixer` with less than half, which counts when there are hundreds.
   - Opus for work that needs judgement, Sonnet for bounded work with a check.
-  - A general kind, such as `general-purpose` or `Explore`, only where the work needs its tools.
+  - A general kind, such as `general-purpose` or `Explore`, only where the work needs its tools. A workflow that names no kind launches `workflow-subagent`: a pipeline measured with it is named so in its steps, `"workflow-subagent:opus"`, and gets another kind only after a measurement on a sample.
 - **Order**: first a small sample with a known answer through the whole path, then the volume. An error found on the sample costs one step, on the volume the run.
 - **Cost** of a step includes this session's own turns. Take it from a similar run in the transcripts, name that run to the owner, and say when it is a guess.
 - **Fixed** are the steps the owner cares how they are checked. **Protected** are the acceptance, the inputs and everything a fixed check runs. **Owner** are the files only they write, such as an approval; hooks refuse the usual ways to write them. What stands in `never` is only text to the session, no hook holds it: say so to the owner.
 - **Limit**: the sum of the steps with a margin the owner chooses.
-- **Label** is what the owner's Telegram calls the run, one short word such as `docs`. It leaves this machine, so it names no project and no client; without one the run gets a letter.
+- **Label** is the run's name outside this machine, one short word such as `docs`: the owner's Telegram shows it where the container reports there. So it names no project and no client; without one the run gets a letter.
 
 `mandate try <file>` until it says ready. Then show the owner in one screen: the goal, how it is accepted, the steps with their costs, the limit, what is forbidden, what only they can do and when it will be needed. They switch it on with the line `try` printed. Nothing of the run starts before that, and it starts at once then: the output of their command comes to you as a message.
 

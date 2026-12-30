@@ -1,6 +1,6 @@
 ---
-name: run-writer
-description: Reads the files its prompt names and writes the result to the file it names, for one step of a run led by the supervise skill. Launched only by that session or its workflows.
+name: writer
+description: Reads the files its prompt names and writes one file in the form it gives, which a script checks afterwards. Has no shell and does not get CLAUDE.md.
 model: sonnet
 effort: medium
 tools: Read, Write

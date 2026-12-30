@@ -109,6 +109,10 @@ def short(path):
     return out
 
 
+for name in ("base", "work"):
+    groups = json.load(open(os.path.join(DOT, "docker", "claude", "harness", f"managed-settings.{name}.json")))["hooks"]["SessionStart"]
+    check(f"a new session in {name} shows the failures", [g["matcher"] for g in groups if any(h["command"].endswith("/journal hook") for h in g["hooks"])], ["startup|resume|clear|fork"])
+
 with tempfile.TemporaryDirectory() as tmp:
     data = "".join(json.dumps(e) + "\n" for e in log).encode()
     root, tp, jp = world("whole")
@@ -142,6 +146,39 @@ with tempfile.TemporaryDirectory() as tmp:
     r = run(root, "hook", stdin="not json")
     check("a broken hook input does not fail the session", r.returncode, 0)
     check("and is recorded", "JSONDecodeError" in open(root + "/journal/errors.log").read(), True)
+
+    root, tp, jp = world("failures")
+    log_ = root + "/journal/errors.log"
+    start = lambda project="-p": (lambda o: json.loads(o)["systemMessage"].partition("session: ")[2].partition(". A hook that")[0] if o else "silent")(
+        run(root, "hook", stdin=json.dumps({"hook_event_name": "SessionStart", "transcript_path": f"{root}/projects/{project}/{SID}.jsonl"})).stdout)
+    def fails(*lines):
+        os.makedirs(root + "/journal", exist_ok=True)
+        with open(log_, "a") as f:
+            f.write("".join(f"2026-01-01T00:00:0{i % 10}+00:00 {l}\n" for i, l in enumerate(lines)))
+    check("a start without a log is silent", start(), "silent")
+    fails("miss Stop KeyError: 'a'", "mandate Stop KeyError: 'b'", "mandate Stop KeyError: 'b'")
+    check("a skipped project neither shows nor uses up the failures", start("-tmp-x"), "silent")
+    check("a start shows each kind with its count", start(), "2 x mandate Stop KeyError: 'b'; 1 x miss Stop KeyError: 'a'")
+    check("and only once", start(), "silent")
+    fails("one", "two", "three", "four " + "x" * 500, "four " + "x" * 500, "five")
+    check("a later start shows the new ones, the most frequent first, cut", start(), "2 x four " + "x" * 155 + "; 1 x one; 1 x two; and 2 more kinds")
+    fails("a", "b", "c", "d")
+    check("one kind too many is counted", start(), "1 x a; 1 x b; 1 x c; and 1 more kinds")
+    os.remove(log_)
+    fails("six")
+    check("a log that was emptied is read from its start", start(), "1 x six")
+    run(root, "hook", stdin="not json")
+    check("a failure of the hook itself is shown too", "JSONDecodeError" in start(), True)
+    for i in range(5):
+        fails(f"/p/{i}{SID}.jsonl KeyError: 'a'")
+    check("the same failure in several sessions is one kind", start(), "5 x journal KeyError: 'a'")
+    fails("seven")
+    with open("/dev/full", "w") as full:
+        subprocess.run([sys.executable, CMD, "hook"], input=json.dumps({"hook_event_name": "SessionStart", "transcript_path": tp}), stdout=full, stderr=subprocess.DEVNULL, text=True, env={**os.environ, "JOURNAL_CONFIG": root + "/journal.json"})
+    check("what could not be shown is shown at the next start", "1 x seven" in start(), True)
+    with open(root + "/journal/errors.shown", "w") as f:
+        f.write("no number")
+    check("a broken mark shows everything again, once", ("5 x journal KeyError" in start(), start()), (True, "silent"))
 
     root, tp, jp = world("shown")
     open(tp, "wb").write(data)

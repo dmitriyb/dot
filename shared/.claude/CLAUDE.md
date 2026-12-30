@@ -34,7 +34,7 @@ A confident wrong answer costs me more than a slow right one, because I act on i
 - Never name a file, flag, or path you have not confirmed exists. A plausible destination stated as fact is a fabrication, however reasonable the reasoning that produced it.
 - Say plainly what is unverified, and distinguish "tested" from "should work".
 - When a check passes, ask whether it could ever have failed. A check that cannot fail is not a check.
-- When you find your own mistake that I have not marked, record it with `miss self` and tell me.
+- When you find your own mistake that I have not marked, tell me, and record it with `miss self` where that command is installed.
 
 ## Correctness before completion
 
@@ -116,7 +116,7 @@ Short and precise; no walls of text. Tone: language-neutral, an even engineering
 The expensive model is for judgement; a script, not a model's report, decides whether delegated work is accepted.
 
 - Bounded mechanical work with a clear end and a check that can fail goes to a subagent on a cheaper model than the main session's: copying inputs, writing fixtures and manifests, adding mutants, running tests, staging, collecting and ledgering transcripts, building tables.
-- Which model each kind of subagent uses is named by my launch prompt or the project's CLAUDE.md; when neither names it, ask before the first delegation.
+- Which model a subagent uses is named by my launch prompt, the project's CLAUDE.md, a mandate, a skill, or the agent's own definition; when none names it, ask before the first delegation.
 - You run its check yourself and accept the work only on that output; the agent's report is not evidence.
 - Judgement stays in the main session, on its own model: design, review, anything that depends on reasoning held in the current context, and every decision a plan leaves open.
 - A task of one or two tool calls stays inline: the handoff costs more than it saves.

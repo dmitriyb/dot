@@ -136,6 +136,16 @@
     ],
     "SessionStart": [
       {
+        "matcher": "startup|resume|clear|fork",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/home/dev/.local/bin/journal hook",
+            "timeout": 10
+          }
+        ]
+      },
+      {
         "matcher": "compact|resume",
         "hooks": [
           {

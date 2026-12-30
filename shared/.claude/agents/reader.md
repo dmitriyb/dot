@@ -1,6 +1,6 @@
 ---
-name: run-reader
-description: Reads the files its prompt names and answers in the asked form, for one step of a run led by the supervise skill. Launched only by that session or its workflows.
+name: reader
+description: Reads the files its prompt names and answers in the asked form. For bounded reading that needs neither a shell nor the rules of CLAUDE.md, which it does not get.
 model: sonnet
 effort: medium
 tools: Read
