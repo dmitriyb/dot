@@ -33,7 +33,7 @@ def state(cfg, s, ended, now):
     if last["event"] == "stuck" and not any(journal.moment(e["at"]) > journal.moment(last["at"]) for e in mandate.owner_events(cfg, s["lead"])):
         return "stuck", last["at"]
     main = mandate.transcript(cfg, s["lead"])
-    wrote = max(mandate.last_words(cfg, s["lead"], now), os.path.getmtime(main)) if main else journal.moment(last["at"]).timestamp()
+    wrote = max(mandate.last_words(cfg, s, now), os.path.getmtime(main)) if main else journal.moment(last["at"]).timestamp()
     return ("silent", utc(wrote)) if now - wrote >= 60 * cfg["mandate"]["idle_minutes"] else ("running", last["at"])
 
 

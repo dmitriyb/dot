@@ -17,11 +17,11 @@
   },
   "mandate": {
     "step_mtok": 20, "alarm": 1.5, "stop": 2, "tries": 3, "holds": 3, "hold_minutes": 10,
-    "watch_seconds": 60, "idle_minutes": 20, "recheck_seconds": 30,
+    "watch_seconds": 60, "idle_minutes": 20, "recheck_seconds": 30, "unhashed": ["__pycache__", "*.pyc", ".pytest_cache"],
     "guarded": ["/workspace/.claude-state/progress", "/home/dev/dot/", "~/dot/", "$HOME/dot/"],
     "never": [
-      "git(?:\\s+-[cC]\\s+\\S+|\\s+-\\S+)*\\s+(?:commit|push|fetch|pull|clone|merge|rebase|cherry-pick|revert|am|ls-remote|submodule|tag(?!\\s+(?:-l|--list)))\\b",
-      "git(?:\\s+-[cC]\\s+\\S+|\\s+-\\S+)*\\s+(?:reset\\s+--hard|branch\\s+-D|clean|stash\\s+(?:drop|clear)|checkout\\s+--|restore)(?:\\s|$)",
+      "git(?:\\s+-[cC]\\s+\\S+|\\s+-\\S+)*\\s+(?:(?:commit|push|fetch|pull|clone|merge|rebase|cherry-pick|revert|am|ls-remote)(?![\\w-])|submodule\\s+(?:-\\S+\\s+)*(?:add|update)\\b|tag[ \\t]+(?:-[asufmFde]|--(?:annotate|sign|no-sign|local-user|force|delete|message|file|edit)\\b|(?!\\d?>)[^-\\s;&|)#\\\\]))",
+      "git(?:\\s+-[cC]\\s+\\S+|\\s+-\\S+)*\\s+(?:branch[ \\t]+(?:[^\\s;&|)]+[ \\t]+)*(?:-\\w*[dD]\\w*|--delete)|stash\\s+(?:drop|clear))(?![\\w-])",
       "(?:gh|ssh|scp|security|gpg|ssh-add|ssh-keygen)(?:\\s|$)",
       "br\\s+(?:create|update|close)\\b",
       "spex\\s+(?:ingest|register)\\b"

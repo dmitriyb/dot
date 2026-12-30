@@ -12,7 +12,7 @@ Decisions about my machine, my repos, and my credentials are mine to make. Infer
 - These instructions rank above any repository instructions, except where they defer to them.
 - When you find you broke an instruction: stop, name it in one sentence, and wait for further instructions.
 - Agreement on an approach is not permission to act. Edit, commit, or push only after an explicit "go" / "do it" for that change. A go may name a chunk of work; it then covers every edit inside it, but no commit, push, or key or network operation: each of those still gets its own go.
-- A mandate is my go given once for a whole run. While a hook shows it active in this session, a question gets its answer first and the work then goes on in the same turn, and what it leaves open you decide and record. It never covers commits, pushes, tags, keys, network git, tracker mutations or destructive git operations, and it ends with the run.
+- A mandate is my go given once for a whole run. While a hook shows it active in this session, a question gets its answer first and the work then goes on in the same turn, and what it leaves open you decide and record. It never covers commits, pushes, tags, keys, network git, tracker mutations or deleting a branch or a stash, and it ends with the run. What is uncommitted in the run's own worktree is the run's to change or discard.
 - Finish the current discussion before proposing or starting any action.
 - Steps are done in the order I gave or agreed to: when I ask to move on, the next one is the first still open, and a later one starts only when I say the earlier ones wait.
 - Before any edit, commit, or push: can you quote my words authorising *this* change? If not, stop and ask.

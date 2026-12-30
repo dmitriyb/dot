@@ -115,11 +115,20 @@ def journal_path(transcript, cfg):
     return os.path.join(cfg["journals"], project, name)
 
 
-def stored(path):
+def stored(path, torn=False):
+    """The events of a file. With `torn` a half-written line is passed over; elsewhere it is an error, since nobody would hear of what it held."""
     if not os.path.exists(path):
         return []
-    with open(path, encoding="utf-8") as f:
-        return [json.loads(l) for l in f if l.strip()]
+    with open(path, encoding="utf-8", errors="replace" if torn else "strict") as f:
+        if not torn:
+            return [json.loads(l) for l in f if l.strip()]
+        out = []
+        for l in f:
+            try:
+                out.append(json.loads(l))
+            except ValueError:
+                pass
+        return out
 
 
 def build(transcript, cfg, wait=True):
@@ -131,10 +140,17 @@ def build(transcript, cfg, wait=True):
             fcntl.flock(f, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
         except BlockingIOError:
             return 0
-        have = stored(out)
+        try:
+            whole, have = True, stored(out)
+        except ValueError:  # a crash tore a line: the transcript still holds it
+            whole, have = False, []
         last = have[-1]["pos"] if have else -1
         start = next((e["pos"] for e in reversed(have) if e["kind"] == "turn_end"), 0)
         new = [e for e in events(transcript, start, cfg) if e["pos"] > last]
+        if not whole:
+            readable = stored(out, torn=True)
+            new = new if len(new) >= len(readable) else readable
+            f.truncate(0)
         f.write("".join(json.dumps(e, ensure_ascii=False) + "\n" for e in new))
     return len(new)
 
@@ -157,7 +173,7 @@ def progress_events(cfg):
     """{session: events} of the `progress` command's run logs."""
     out = {}
     for path in glob.glob(os.path.join(cfg["runs"], "*", "log.jsonl")):
-        for e in stored(path):
+        for e in stored(path, torn=True):
             out.setdefault(e.get("session"), []).append({**e, "kind": "progress", "run": os.path.basename(os.path.dirname(path))})
     return out
 

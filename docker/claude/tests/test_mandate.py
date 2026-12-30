@@ -177,17 +177,19 @@ def owners(tmp):
         check(f"nor in a session without a mandate: {c!r}", "is the owner's" in w.bash(c, sid=OTHER), True)
     for c in ("mandate next demo", "mandate accept demo", "mandate watch demo", "mandate show", "echo the mandate on this run", "grep 'mandate on' file", "progress check demo one", "ls; mandate try x.json"):
         check(f"the agent can: {c!r}", w.bash(c), "")
-    for c in ("git commit -m x", "cd a && git push", "git -c credential.helper= fetch origin", "git -C /x pull", "git tag v1", "git reset --hard", "git branch -D x", "git clean -fd", "git checkout -- a", "gh pr create", "ssh host", "br update x", "spex ingest", "true; git merge x", "GIT_X=1 git rebase main"):
+    for c in ("git commit -m x", "cd a && git push", "git -c credential.helper= fetch origin", "git -C /x pull", "git tag v1", "git branch -D x", "git branch -q -D x", "git branch -d x", "git branch -df x", "git branch --delete --force x", "git stash drop", "git stash clear", "git tag -a v1 -m x", "git tag -d v1", "git tag --delete v1", "git submodule update --init", "git submodule --quiet add x", "gh pr create", "ssh host", "br update x", "spex ingest", "true; git merge x", "GIT_X=1 git rebase main"):
         check(f"a mandate never covers {c!r}", "a run never does" in w.bash(c), True)
         check(f"nor for a subagent: {c!r}", "a run never does" in w.bash(c, agent="x"), True)
         check(f"without a mandate the ordinary rules decide {c!r}", w.bash(c, sid=OTHER), "")
-    for c in ("git status", "git diff HEAD", "git log --oneline", "git tag -l", "git branch", "git add a", "git reset a", "git stash list", "echo git push", "grep -r 'git commit' .", "brew list", "./gh.sh", "git checkout -b x"):
+    for c in ("git status", "git diff HEAD", "git log --oneline", "git tag -l", "git tag", "git tag | head", "git tag 2>/dev/null", "git tag --sort=-creatordate", "git tag --contains x", "git tag -n5", "git tag\nls", "git tag \\\n -l", "git branch\nls -d x", "git branch && ls -d x", 'echo "$(git branch --show-current) $(date -d yesterday)"', "git branch -vv", "git branch --sort=-committerdate", "git stash pop", "git submodule status", "git submodule", "git merge-base a b", "git merge-tree a b", "git stash", "git reset --hard", "git clean -fd", "git clean -n", "git restore a", "git restore --staged a", "git checkout -- a", "git branch", "git add a", "git reset a", "git stash list", "echo git push", "grep -r 'git commit' .", "brew list", "./gh.sh", "git checkout -b x"):
         check(f"allowed: {c!r}", w.bash(c), "")
     check("a notebook is a file too", "cannot change while the run lasts" in w.call("NotebookEdit", notebook_path=w.root + "/work/in/n.ipynb"), True)
     check("a session without a mandate hears nothing and nothing fails", (w.hook("Stop", sid=OTHER), w.hook("UserPromptSubmit", sid=OTHER, prompt="x"), w.hook("SubagentStart", sid=OTHER), w.errors()), (None, None, None, ""))
     check("the records are closed to Bash", "holds the mandate's own records" in w.bash(f"cat {w.root}/runs/demo/log.jsonl"), True)
     check("and to Write", "holds the mandate's own records" in w.call("Write", file_path=w.root + "/runs/demo/log.jsonl", content=""), True)
     os.symlink(w.root + "/runs", w.root + "/work/link")
+    check("a file or a prompt may name them", (w.call("Write", file_path=w.root + "/work/notes.md", content=f"see {w.root}/runs"), "holds the mandate's" in w.call("Agent", prompt=f"never touch {w.root}/runs")), ("", False))
+    check("the plan is the leader's to change", ["only the session that leads the run changes its plan" in w.bash(c, agent=a) for c in ("progress start x.json 'why'", "cd a && progress start x.json") for a in ("x", None)], [True, False] * 2)
     check("nor through a link", "holds the mandate's own records" in w.call("Edit", file_path=w.root + "/work/link/demo/plan.json"), True)
     check("but not to Read", w.call("Read", file_path=w.root + "/runs/demo/log.jsonl"), "")
     check("nor to another session", w.bash(f"cat {w.root}/runs/demo/log.jsonl", sid=OTHER), "")
@@ -520,10 +522,13 @@ def core(tmp):
     check("a file added to a fixed folder is a change", w.next().startswith("these files are fixed by the mandate and were changed: in."), True)
     os.remove(w.root + "/work/in/more.txt"), os.remove(w.root + "/work/out/two")
     check("a failing one", w.last("mandate", "accept", "demo"), (1, "demo: NOT ACCEPTED"))
-    check("asks for the missing step", w.next().startswith("every step is done and the acceptance fails"), True)
+    check("names the step that no longer passes", (w.log()[-2]["event"], w.log()[-2]["step"], w.next().startswith("two failed its check")), ("failed", "two", True))
     w.write("work/out/two", "x")
     w.run("progress", "check", "demo", "two")
     check("after the work it is tried again", w.next(), "`mandate accept demo`.")
+    w.run("progress", "start", w.plan(w.mandate["steps"][0]), "two is not needed"), os.remove(w.root + "/work/out/two")
+    check("one that the steps do not cover", (w.last("mandate", "accept", "demo"), w.next().startswith("every step is done and the acceptance fails")), ((1, "demo: NOT ACCEPTED"), True))
+    w.run("progress", "start", w.plan(*w.mandate["steps"]), "it is"), w.done("two")
     code, out = w.run("mandate", "accept", "demo")
     check("a passing one ends the mandate with the report", (code, out.splitlines()[-1], "done       two, planned 2M, by worker, done after 0.00M more" in out, "acceptance failed" in out), (0, "demo: ACCEPTED, the mandate has ended", True, True))
     check("then nothing is held or refused", (w.stop(), w.hook("UserPromptSubmit", prompt="x"), w.call("AskUserQuestion")), (None, None, ""))
@@ -548,8 +553,8 @@ def core(tmp):
     w.write("work/check.py", "print('RESULT FAIL')\n")
     check("the same mandate again keeps the limit and the fixed files", (w.owner("on", w.root + "/mandate.json")[0], w.spent(), "were changed: check.py" in w.next()), (0, "spent 0.0M of 20M, planned 3M", True))
     out = w.owner("on", w.file(limit=30))[1]
-    check("a changed one says what it now takes as fixed", (out.splitlines()[0], w.next()), ("ATTENTION: changed since the mandate was given, and fixed from now on as they are: check.py", "`progress open demo one` and give it to worker:sonnet or reader."))
-    check("and says nothing when nothing changed", "ATTENTION" in w.owner("on", w.file(limit=31))[1], False)
+    check("a changed one says what it now takes as fixed", (out.splitlines()[:2], w.next()), (["ATTENTION: the file differs from the mandate given before in: limit", "ATTENTION: changed since the mandate was given, and fixed from now on as they are: check.py"], "`progress open demo one` and give it to worker:sonnet or reader."))
+    check("and says nothing when nothing changed", ("changed since" in w.owner("on", w.file(limit=31))[1], "ATTENTION" in w.owner("on", w.file(limit=31))[1]), (False, False))
     self_changing = World(tmp, "self-changing", on=False)
     self_changing.write("work/check.py", "import os\nopen('check.py', 'a').write('#')\nprint('RESULT', 'PASS' if os.path.exists('out/one') else 'FAIL')\n")
     self_changing.owner("on", self_changing.file(fixed=[]), show=False)
@@ -745,8 +750,9 @@ def money(tmp):
     check("steps that run together share their plan", "times" in w.next(), False)
     w.done("one")
     check("also when the first of them ends", "just finished" in w.next(), False)
-    w.spends(3), w.done("two")
-    check("the last one is judged alone, exactly at the alarm", "two, just finished, took 3.00M where 2M was planned" in w.next(), True)
+    w.spends(0.3), w.done("two")
+    check("each pays its share, and the last one what came after, just under the alarm", "just finished" in w.next(), False)
+    check("in the report too", [l.split("done after ")[1] for l in w.run("mandate", "show", "demo")[1].splitlines()[3:5]], ["1.33M more", "2.97M more"])
 
     w = World(tmp, "limit")
     w.spends(3, minutes=-60)
@@ -802,6 +808,167 @@ def money(tmp):
     check("and is written down", "JSONDecodeError" in w.errors(), True)
 
 
+def counted(tmp):
+    """What a step is charged with, whatever else happens in the log."""
+    def pace(w):
+        found = [l for l in w.next().split(". ") if "took" in l]
+        return found[0].strip()[:60] if found else ""
+
+    w = World(tmp, "events in between")
+    w.done("one"), w.run("progress", "open", "demo", "two"), w.spends(3.2)
+    told = pace(w)
+    w.run("progress", "check", "demo", "one")
+    again = pace(w)
+    w.owner("on", w.root + "/mandate.json")
+    check("a finished step checked again and the mandate typed again reset nothing", (told, again, pace(w)), ("It already took 1.6 times its planned cost: look at why befo",) * 3)
+
+    w = World(tmp, "checked with none open")
+    w.done("one"), w.spends(1.6), w.run("progress", "check", "demo", "one"), w.spends(1.6)
+    check("a finished step checked again takes over nothing", pace(w)[:25], "It already took 1.6 times")
+
+    def replan(w, *steps):
+        w.run("progress", "start", w.plan(*steps), "why")
+    took = lambda w, step: next(l for l in w.run("mandate", "show", "demo")[1].splitlines() if f" {step}, planned" in l).split("done after ")[-1]
+    w = World(tmp, "replanned")
+    one, two = w.mandate["steps"]
+    two = {**two, "mtok": 9}
+    replan(w, one, two), w.run("progress", "open", "demo", "one"), w.run("progress", "open", "demo", "two"), w.spends(5)
+    replan(w, one, {**two, "name": "two-a", "mtok": 4}, {**two, "name": "two-b", "mtok": 5})
+    check("splitting one of two open steps charges the other nothing more", (pace(w), "times" in w.call("Agent", prompt="x")), ("", False))
+    w.done("one"), replan(w, {**one}, {**two, "mtok": 1})
+    check("nor does a corrected cost change what a finished one took", took(w, "one"), "0.50M more")
+
+    w = World(tmp, "check changed, then split")
+    w.done("one"), replan(w, one, two), w.run("progress", "open", "demo", "two"), replan(w, one, {**two, "expect": "PASS"}), w.spends(9)
+    replan(w, one, {**two, "name": "two-a"}, {**two, "name": "two-b"})
+    check("the parts inherit nothing then either", pace(w), "")
+
+    w = World(tmp, "check changed")
+    w.done("one"), w.run("progress", "open", "demo", "two"), w.spends(3), replan(w, one, {**w.mandate["steps"][1], "expect": "PASS"})
+    fresh = pace(w)
+    w.spends(3.2)
+    check("a step whose check changed starts again and goes on being charged", (fresh, pace(w)[:25]), ("", "It already took 1.6 times"))
+
+    w = World(tmp, "away and back")
+    replan(w, one, two), w.run("progress", "open", "demo", "one"), w.run("progress", "open", "demo", "two"), replan(w, one), w.spends(1.2), w.done("one")
+    gone = took(w, "one")
+    replan(w, one, two)
+    check("a step pays nothing for the time it was out of the plan", (gone, took(w, "one"), pace(w)), ("1.20M more", "1.20M more", ""))
+
+    w = World(tmp, "loose once")
+    w.owner("limit", "demo", "50M")
+    w.done("one", "two"), w.spends(14.4), replan(w, one, {**two, "expect": "PASS"}, {**two, "name": "three", "mtok": 1})
+    first = pace(w)
+    w.done("two"), w.run("progress", "open", "demo", "three")
+    check("what was spent with nothing open is charged once", (first[:25], "times" in w.next()), ("It already took 1.6 times", False))
+
+    w = World(tmp, "one over, one not")
+    replan(w, one, two), w.run("progress", "open", "demo", "one"), w.spends(2.5), w.run("progress", "open", "demo", "two")
+    check("opening a second step does not lift the stop of the first", w.next().startswith("one took 2.5M of the planned 1M"), True)
+    check("but the agents of the second work on", (w.call("Agent", prompt="x") != "", w.bash("ls", agent="reader"), w.bash("ls", agent="helper")), (True, "MANDATE: this step took twice its planned cost. End now and report what is done and what is left.", "MANDATE: this step took twice its planned cost. End now and report what is done and what is left."))
+    check("whatever their model, and their helpers", [w.bash("ls", agent=a) for a in ("worker:opus", "worker:sonnet", "web-fetch")], ["", "", ""])
+    w.spends(20), w.owner("limit", "demo", "90M")
+    check("once both are over, everyone ends", ["twice its planned cost" in w.bash("ls", agent=a) for a in ("worker:opus", "web-fetch")], [True, True])
+    w = World(tmp, "reopened together")
+    w.done("one", "two"), w.spends(2.4), w.write("work/in/a.txt", "b\n"), w.run("mandate", "stop", "demo", "x"), os.remove(w.root + "/work/out/two")
+    check("steps opened again together share what was spent before", (w.owner("on", w.root + "/mandate.json")[0], w.next().startswith("finish one"), pace(w)), (0, True, ""))
+
+    w = World(tmp, "outside the run")
+    w.run("progress", "open", "demo", "one"), w.spends(0.5), w.run("mandate", "stop", "demo", "x"), w.spends(5)
+    w.owner("on", w.root + "/mandate.json"), w.spends(0.25)
+    check("what is spent while the mandate is off is not the run's", w.spent(), "spent 0.8M of 10M, planned 3M")
+    w.says("hello", sid=OTHER), w.owner("on", w.root + "/mandate.json", sid=OTHER), w.spends(4), w.spends(1, sid=OTHER)
+    check("nor what a session spends after another took over", w.spent(), "spent 1.8M of 10M, planned 3M")
+
+    w = World(tmp, "split")
+    w.run("progress", "open", "demo", "one"), w.done("one"), w.run("progress", "open", "demo", "two"), w.spends(5)
+    one, two = w.mandate["steps"]
+    w.run("progress", "start", w.plan(one, {**two, "name": "two-a"}, {**two, "name": "two-b"}), "two parts")
+    check("the parts of a split step begin at nothing", (pace(w), w.spent()), ("", "spent 5.0M of 10M, planned 5M"))
+    w.spends(3.2)
+    check("and what is spent before one is opened is the next one's", "1.6 times" in pace(w), True)
+    w.run("progress", "open", "demo", "two-a")
+    check("also once it is open", "1.6 times" in pace(w), True)
+
+
+def damaged(tmp):
+    w = World(tmp, "torn")
+    w.run("progress", "open", "demo", "one")
+    log = w.root + "/runs/demo/log.jsonl"
+    with open(log, "a") as f:
+        f.write('{"at": "2026-12-30T10:0')
+    w.run("progress", "check", "demo", "one")
+    check("the event after a torn line does not grow onto it", w.next().startswith("one failed its check"), True)
+    with open(log, "a") as f:
+        f.write('{"at": "2026-12-30T10:0')
+    check("a torn line takes nothing down", (w.next().startswith("one failed"), "nothing is running" in (w.stop() or ""), w.errors()), (True, True, ""))
+    with open(log, "ab") as f:
+        f.write(b"[]\n5\n\xff\xfe\n{}\n")
+    out = w.run("mandate", "show", "demo")
+    check("the report counts the lines it could not read", (out[0], "damaged lines in the log, not read: 6" in out[1]), (0, True))
+    check("the hooks hold", ("a run never does" in w.bash("git push"), w.errors()), (True, ""))
+    kept = f"{w.root}/journal"
+    paths = [os.path.join(d, f) for d, _, fs in os.walk(kept) for f in fs if f.endswith(".jsonl")]
+    before = open(paths[0]).read()
+    open(paths[0], "wb").write(before[:-30].encode() + b"\xff\xfe\n")
+    w.stop()
+    check("a torn journal is written again from the transcript", (len(paths), open(paths[0]).read(), w.errors()), (1, before, ""))
+    with open(f"{w.root}/projects/-p/{SID}.jsonl", "a") as f:
+        f.write('{"usage" torn\n')
+    w.spends(1)
+    short = open(paths[0]).read()
+    open(paths[0], "wb").write(short.encode() + b'{"torn\xff')
+    said = open(f"{w.root}/projects/-p/{SID}.jsonl").readlines()
+    open(f"{w.root}/projects/-p/{SID}.jsonl", "w").write(said[0])
+    w.stop()
+    check("nor is anything lost from one the transcript no longer covers", open(paths[0]).read(), short)
+    open(f"{w.root}/projects/-p/{SID}.jsonl", "w").writelines(said)
+    check("nor does a torn line of a transcript", (w.spent(), w.errors()), ("spent 1.0M of 10M, planned 3M", ""))
+
+    w = World(tmp, "leftovers")
+    os.makedirs(w.root + "/work/in/__pycache__"), w.write("work/in/__pycache__/a.pyc", "x"), w.write("work/in/b.pyc", "x")
+    check("what running a folder leaves in it is no change", w.next().startswith("`progress open demo one`"), True)
+    w.write("work/in/b.py", "x")
+    check("a new source file is", "were changed: in." in w.next(), True)
+
+
+def again(tmp):
+    """The answers to `on` for a mandate whose checks name a result: before it is there, after, and with one more script named."""
+    w = World(tmp, "results", on=False)
+    check_ = "cd . && python3 check.py one two && cat out/one"
+    first = w.owner("on", w.file(acceptance={"check": check_, "expect": "PASS"}))[0]
+    w.done("one"), w.run("mandate", "stop", "demo", "x"), w.write("work/tool.py", "")
+    second = w.owner("on", w.file(acceptance={"check": check_, "expect": "PASS"}))[0]
+    w.run("mandate", "stop", "demo", "x")
+    return [first, second, "does not protect: out/one, tool.py" in w.owner("on", w.file(acceptance={"check": check_ + "; python3 tool.py", "expect": "PASS"}))[1],
+            "does not protect: check.py" in w.owner("on", w.file(acceptance={"check": check_, "expect": "PASS"}, protected=["in"]))[1]]
+
+
+def warned(tmp):
+    w = World(tmp, "uncommitted", on=False)
+    git = lambda *a: subprocess.run(["git", "-C", w.root + "/work", "-c", "user.name=x", "-c", "user.email=x@x", "-c", "commit.gpgsign=false", *a], check=True, capture_output=True)
+    git("init", "-q")
+    said = "ATTENTION: not committed in the repository of the run's folder, and the run may change or discard it: "
+    check("try and on name what is not committed there", [said + "check.py, in/" in out for out in (w.run("mandate", "try", w.file())[1], w.owner("on", w.file())[1])], [True, True])
+    check("a run that made its results goes on, though its checks name them", again(tmp), [0, 0, True, True])
+    check("the same mandate again does not: that is the run's own work", said in w.owner("on", w.file())[1], False)
+    w = World(tmp, "committed", on=False)
+    os.makedirs(w.root + "/work/run"), w.write("work/run/t.py", "print(1)\n"), w.write("work/mine.txt", "a")
+    git("init", "-q"), git("add", "."), git("commit", "-qm", "x")
+    inner = {"acceptance": {"check": "python3 t.py", "expect": "2"}, "protected": ["t.py"], "fixed": []}
+    check("a clean repository is not spoken of", (lambda r: (r[0], "ATTENTION" in r[1]))(w.owner("on", w.file())), (0, False))
+    w.write("work/mine.txt", "b")
+    check("one with a change beside the run's folder is, also when the run moves there", "discard it: mine.txt" in w.owner("on", w.file(**inner, dir=w.root + "/work/run"))[1], True)
+    check("a limit from a plain terminal is refused, since nothing shows who typed it", (w.run("mandate", "limit", "demo", "20", sid=""), w.hook("UserPromptSubmit", prompt="x").startswith("The mandate demo is active")), ((1, "mandate: type it after `!` in a session of Claude Code; only its transcript can show that it was you"), True))
+    out = World(tmp, "patterns", on=False)
+    steps = out.mandate["steps"]
+    check("an `expect` that is no pattern is found before the run", [out.run("mandate", "try", out.file(**k))[1] for k in ({"steps": [{**steps[0], "expect": "("}, steps[1]]}, {"acceptance": {"check": "true", "expect": "("}})], ["mandate: the `expect` of step one is no regular expression", "mandate: the `expect` of the acceptance is no regular expression"])
+    os.makedirs(out.root + "/work/sub"), out.write("work/sub/t.py", "")
+    os.makedirs(out.root + "/work/sub/deep"), out.write("work/sub/deep/u.py", "")
+    check("a script behind a change of folder is seen as unprotected", [out.run("mandate", "try", out.file(acceptance={"check": c, "expect": "x"}))[1].split(": ")[-1] for c in ("cd sub && python3 t.py", 'cd "sub" && python3 t.py', "cd sub && cd deep && python3 u.py")], ["sub/t.py", "sub/t.py", "sub/deep/u.py"])
+    check("a script that is not there yet is named", ["names it: accept.py. Right for a result" in out.run("mandate", "try", out.file(acceptance={"check": c, "expect": "x"}))[1] for c in ("python3 accept.py", "python3 check.py")], [True, False])
+
+
 def watching(tmp):
     def lines(w):
         r = subprocess.run([sys.executable, w.root + "/bin/mandate", "watch", "demo"], capture_output=True, text=True, timeout=20, env={**os.environ, "JOURNAL_CONFIG": w.root + "/journal.json", "CLAUDE_CODE_SESSION_ID": SID})
@@ -836,6 +1003,11 @@ def watching(tmp):
     w.done("one"), w.spends(3.2)
     check("each step has its own alarm", (first.split(",")[0], lines(w)[0].split(",")[0]), ("demo: one took 1.6M of the planned 1M", "demo: two took 3.2M of the planned 2M"))
 
+    w = World(tmp, "two over")
+    w.run("progress", "open", "demo", "one"), w.run("progress", "open", "demo", "two"), w.spends(5.1)
+    check("two steps over the pace are told one after the other", sorted(lines(w)[0].split()[1] for _ in range(2)), ["one", "two"])
+    check("and once each", quiet(w), "")
+
     w = World(tmp, "silence")
     w.run("progress", "open", "demo", "one"), w.spends(0.1)
     path = f"{w.root}/projects/-p/{SID}/subagents/agent-x.jsonl"
@@ -853,6 +1025,12 @@ def watching(tmp):
     past(22)
     check("a new silence is told on its own", "for 22 minutes" in lines(w)[0], True)
 
+    w = World(tmp, "nobody else")
+    one, two = w.mandate["steps"]
+    w.run("progress", "start", w.plan({**one, "agents": []}, two), "alone"), w.run("progress", "open", "demo", "one"), w.spends(0.1)
+    os.utime(f"{w.root}/projects/-p/{SID}/subagents/agent-x.jsonl", (time.time() - 3600,) * 2)
+    check("a step the session does alone needs no agent's word", quiet(w), "")
+
     w = World(tmp, "watch esc")
     w.run("progress", "open", "demo", "one"), w.spends(1.6)
     w.line("user", message={"content": [{"type": "text", "text": "[Request interrupted by user]"}]})
@@ -864,6 +1042,8 @@ def watching(tmp):
     w.spends(10)
     check("the limit", "the limit is reached" in lines(w)[0], True)
     check("told once", quiet(w), "")
+    w.owner("limit", "demo", "20M"), w.run("progress", "start", w.plan(*[{**x, "mtok": 9} for x in w.mandate["steps"]]), "dearer"), w.spends(10)
+    check("a second limit is told too", "the limit is reached" in lines(w)[0], True)
     w.owner("off", "demo")
     check("an ended mandate has nothing to watch", lines(w), ["mandate: demo is not active, off\n"])
     w = World(tmp, "watch end")
@@ -892,7 +1072,7 @@ def night(tmp):
 with tempfile.TemporaryDirectory() as tmp:
     os.environ.pop("CLAUDE_CODE_SESSION_ID", None)
     with ThreadPoolExecutor(4) as pool:
-        for part in [pool.submit(f, tmp) for f in (files, owners, places, interrupted, before, right, called, reported, sending, core, roles, turns, money, watching, night)]:
+        for part in [pool.submit(f, tmp) for f in (files, owners, places, interrupted, before, right, called, reported, sending, core, roles, turns, money, counted, damaged, warned, watching, night)]:
             part.result()
 
 print(f"{len(checks) - len(bad)} of {len(checks)} checks pass")

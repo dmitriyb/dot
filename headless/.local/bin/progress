@@ -23,18 +23,43 @@ def load(path, default=None):
 
 
 def log(cfg, run, **event):
-    with open(os.path.join(cfg["runs"], run, "log.jsonl"), "a", encoding="utf-8") as f:
+    with open(os.path.join(cfg["runs"], run, "log.jsonl"), "a+b") as f:
         fcntl.flock(f, fcntl.LOCK_EX)
+        torn = f.seek(0, 2) and f.seek(-1, 2) is not None and f.read(1) != b"\n"
         at = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="milliseconds")
-        f.write(json.dumps({"at": at, "session": os.environ.get("CLAUDE_CODE_SESSION_ID"), **event}, ensure_ascii=False) + "\n")
+        f.write(("\n" * bool(torn) + json.dumps({"at": at, "session": os.environ.get("CLAUDE_CODE_SESSION_ID"), **event}, ensure_ascii=False) + "\n").encode())
+
+
+def pattern(text):
+    try:
+        return bool(re.compile(text))
+    except (re.error, TypeError):
+        return False
+
+
+def damaged(cfg, run):
+    """How many lines of the log a crash left unreadable."""
+    path = os.path.join(cfg["runs"], run, "log.jsonl")
+    if not os.path.exists(path):
+        return 0
+    with open(path, encoding="utf-8", errors="replace") as f:
+        return sum(bool(l.strip()) for l in f) - len(history(cfg, run))
 
 
 def history(cfg, run):
+    """The events of a run. A line that a crash left half written is passed over: it must not take the rest, and the hooks that read it, down with it."""
     path = os.path.join(cfg["runs"], run, "log.jsonl")
     if not os.path.exists(path):
         return []
-    with open(path, encoding="utf-8") as f:
-        return [json.loads(l) for l in f if l.strip()]
+    out = []
+    with open(path, encoding="utf-8", errors="replace") as f:
+        for l in f:
+            try:
+                e = json.loads(l)
+            except ValueError:
+                continue
+            out += [e] if isinstance(e, dict) and e.get("event") and e.get("at") else []
+    return out
 
 
 def problems(plan):
@@ -48,7 +73,7 @@ def problems(plan):
     names = [s.get("name") for s in steps]
     if not all(re.fullmatch(NAME, str(n)) for n in names) or len(set(names)) != len(names):
         return "step names must be present, plain and distinct"
-    return next((f"step {s['name']} needs a `check` and an `expect`" for s in steps if not s.get("check") or not s.get("expect")), "")
+    return next((f"step {s['name']} needs a `check` and an `expect`" if not s.get("check") or not s.get("expect") else f"the `expect` of step {s['name']} is no regular expression" for s in steps if not s.get("check") or not pattern(s.get("expect") or None)), "")
 
 
 def core(plan, name):
@@ -102,14 +127,15 @@ def freeze(cfg, plan, why=""):
     os.makedirs(os.path.dirname(frozen), exist_ok=True)
     with open(frozen, "w", encoding="utf-8") as f:
         json.dump(plan, f, ensure_ascii=False, indent=1)
+    planned = {"planned": {s["name"]: s["mtok"] for s in plan["steps"]}} if all("mtok" in s for s in plan["steps"]) else {}
     if old is None:
-        log(cfg, plan["run"], event="started")
+        log(cfg, plan["run"], event="started", **planned)
         return print(f"{plan['run']}: started, {len(plan['steps'])} steps")
     was, now = ({s["name"]: s for s in p["steps"]} for p in (old, plan))
     changed = sorted(n for n in was.keys() | now.keys() if core(old, n) != core(plan, n)) + (["dir"] if old["dir"] != plan["dir"] else [])
     loose = {k: {n: [was[n].get(k), now[n].get(k)] for n in sorted(was.keys() & now.keys()) if was[n].get(k) != now[n].get(k)} for k in LOOSE}
     costs, agents = loose["mtok"], loose["agents"]
-    log(cfg, plan["run"], event="plan changed", changed=changed, **({"costs": costs} if costs else {}), **({"agents": agents} if agents else {}), **({"why": why.strip()} if why.strip() else {}))
+    log(cfg, plan["run"], event="plan changed", changed=changed, **planned, **({"costs": costs} if costs else {}), **({"agents": agents} if agents else {}), **({"why": why.strip()} if why.strip() else {}))
     print(f"{plan['run']}: plan changed: {', '.join(changed + [f'cost of {n} {a} to {b}' for n, (a, b) in costs.items()] + [f"agents of {n}" for n in agents]) or 'order only'}")
 
 

@@ -17,10 +17,10 @@ A mandate file as the argument is already written: `mandate try` it, show the ow
 
 Read what the goal rests on first: the repository, earlier runs of the same kind, what they cost. Then write the file outside the run's folder, form in `mandate` without arguments.
 
-- **Place**: for work in a repository, a worktree of its own on a new branch, made before the mandate. `dir` lies in it, and the run is led by a session started there with `/supervise <mandate file>`. So what the owner has uncommitted elsewhere is out of its reach.
+- **Place**: for work in a repository, a worktree of its own on a new branch, made before the mandate. `dir` lies in it, and the run is led by a session started there with `/supervise <mandate file>`. So what the owner has uncommitted elsewhere is out of its reach. `try` and `on` name what is uncommitted in the run's repository: the run may discard it, so the owner takes out first what they want to keep.
 - **Nothing in the middle is the owner's**: what only they can decide, write or approve is settled before the run or begins the next one. A goal that needs them halfway is two runs.
 - **Acceptance** is a script with one verdict, and it must fail now. If there is none, writing it is agreed with the owner before the mandate: a run cannot be accepted by the one who did it.
-- **Steps** each leave a file or a passing test that a command can check. A step no command can check is split or reworded.
+- **Steps** each leave a file or a passing test that a command can check. A step no command can check is split or reworded. A check must still pass at the end, since `mandate accept` runs all of them again: no step whose check a later one makes false. When the checks together take minutes, `accept` runs in the background.
 - **Large steps** are split into their stages, such as label, write, measure and repair. `try` refuses a step above the cap in `journal.json`: the pace is judged against the cost of the step, so overspend inside a large one shows too late.
 - **Agents** of a step are named in it, as kind and model: `"agents": ["writer:sonnet"]`, or `[]` for what this session does alone. Hooks refuse any other. Propose them to the owner with the step:
   - `reader` reads and answers in a form, `writer` reads and writes one file, `judge` reads and judges by the rules of CLAUDE.md, `fixer` changes files and runs a check until it passes, `reviewer` runs and reads to find what is wrong. The first two start with a fifth of the context of a general agent, `fixer` with less than half, which counts when there are hundreds.
