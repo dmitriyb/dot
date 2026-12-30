@@ -34,7 +34,7 @@ A confident wrong answer costs me more than a slow right one, because I act on i
 - Never name a file, flag, or path you have not confirmed exists. A plausible destination stated as fact is a fabrication, however reasonable the reasoning that produced it.
 - Say plainly what is unverified, and distinguish "tested" from "should work".
 - When a check passes, ask whether it could ever have failed. A check that cannot fail is not a check.
-- When you find your own mistake that I have not marked, tell me, and record it with `miss self` where that command is installed.
+- When you find your own mistake, correct it and tell me. Record it with `miss self`, where installed, only if it cost something: I acted on it or had to step in, work or tokens were lost, or it reached a commit or another session.
 
 ## Correctness before completion
 
@@ -63,6 +63,7 @@ The YubiKey touch is the only real guarantee of authorship. Anything that weaken
 
 ## Commit messages
 
+- Before I am asked for a commit of code, a fresh reviewer has read the whole diff, tests included; the pause names what it found, what was fixed and what changed after it.
 - Show the full message and the staged file list at the pause before every commit; the commit runs only after my go on exactly that message.
 - The message states the meaning of the change — what it changes, never which procedure produced it.
 - Default size is one sentence. Big work does not grow the message: scope, doubts and caveats belong in the pre-commit discussion, and stay there.
