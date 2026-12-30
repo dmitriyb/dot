@@ -181,7 +181,7 @@ with tempfile.TemporaryDirectory() as tmp:
     check("and none withdrawn or disputed praise", [w.call(*c)[0] for c in (("kind", "guesses", "m3"), ("kind", "guesses", "g2"), ("kind", "guesses", "g3"), ("single", "m3"))], [1] * 4)
     for name in ("Two words", "m1", "c2", "singles", "successes"):
         check(f"no name of a group: {name}", w.call("kind", name, "m1"), (1, "miss-review: a group is named like reports-unchecked, and not like a mark, a correction or a list"))
-    for a in ((), ("done", "x"), ("cut",), ("check", "x"), ("read",), ("kind", "x"), ("single",), ("close", "m1"), ("caused", "c1", "m1", "how"), ("caused", "c1", "m1", " ", "words"), ("fix", "x"), ("fix", "guesses", "on"), ("fix", "guesses", "proposed", "a"), ("fix", "guesses", "perfect", "a"), ("places", "--from"), ("places", "-x"), ("show",), ("next", "a", "b"), ("start", "x"), ("table", "x"), ("list",)):
+    for a in ((), ("done", "x"), ("cut",), ("check", "x"), ("read",), ("kind", "x"), ("single",), ("close", "m1"), ("caused", "c1", "m1", "how"), ("caused", "c1", "m1", " ", "words"), ("fix", "x"), ("fix", "guesses", "off"), ("fix", "guesses", "proposed", "a"), ("fix", "guesses", "perfect", "a"), ("places", "--from"), ("places", "-x"), ("show",), ("next", "a", "b"), ("start", "x"), ("table", "x"), ("list",)):
         code, out = w.call(*a)
         check(f"usage for {a}", (code, out.startswith("The review of marked mistakes and methods")), (1, True))
 
@@ -417,6 +417,13 @@ with tempfile.TemporaryDirectory() as tmp:
     check("a mistake it caused brings it up", (w.call("caused", "c1", "m5", "it waited", "the hook made it wait")[0], w.table()["groups"]), (0, "other guesses"))
     w.replies("switch it off now")
     check("and off", (w.call("fix", "guesses", "off", "switch it off now")[0], "on" in w.table()), (0, False))
+
+    w = opened("a date without a question")
+    agree(w, "yes, do it", **script("m1", "m2"))
+    check("what was agreed gets its date without new words", (w.call("fix", "guesses", "on")[0], w.table()["on"]), (0, "c1"))
+    w.replies("switch it off now"), w.call("fix", "guesses", "off", "switch it off now")
+    check("what the owner switched off does not", (w.call("fix", "guesses", "on"), "on" in w.table()), ((1, "miss-review: c1 was switched off on the owner's word, and comes back only on their word"), False))
+    check("nor is anything switched off without them", w.call("fix", "guesses", "off")[1].startswith("The review of marked mistakes"), True)
 
     w = opened("a word that is no mark")
     w.shows(w.card(when="any\n> `count` is **given**")), w.replies("good"), w.offer("guesses", when="any count is given", show=False)

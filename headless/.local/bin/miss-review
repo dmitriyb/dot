@@ -12,7 +12,8 @@ miss-review fix <group> proposed < object           a correction, see below
 miss-review fix <group> agreed|declined <words>     the outcome of the group's last proposal; agreed needs a whole message of the owner, and a reply before it that holds when, do, instead, "<form>: <where>" and the broken rule word for word
 miss-review fix <group> covers < object             marks put there after the yes, which the agreed correction answers as it stands: {"catches", "lets"} for them; no new yes
 miss-review fix <group> later <words>               no outcome in this review
-miss-review fix <group>|<correction> on|off <words> the agreed correction runs in sessions from now on, or no longer; off before it ever ran, or in the review that agreed to watch, takes the yes back, and the group comes up again
+miss-review fix <group>|<correction> on             the date the agreed correction counts from: set with the change itself, before its commit. After an off it needs <words>
+miss-review fix <group>|<correction> off <words>    it counts no longer; off before it ever ran, or in the review that agreed to watch, takes the yes back, and the group comes up again
 miss-review caused <correction> <mark> <how> <words> this mistake was made because of that correction
 miss-review close <mark>... <words>                 corrected in place, no rule to draw from it
 miss-review done                                    end the review and list the work it leaves; refused while a mark is unsorted or a group has no outcome
@@ -588,8 +589,11 @@ def fix(h, group, state, words):
             sys.exit(f"miss-review: {(named or [{'id': group}])[0]['id']} has no correction that is {'agreed' if state == 'on' else 'on or agreed'}")
         if len(fit) > 1:
             sys.exit("miss-review: say which one the owner means: " + ", ".join(f"{c['id']} {last(c)}" for c in fit))
-        id, at = fit[0]["id"], fit[0]["said"] if state == "off" else fit[0]["steps"][-1][1]
-        record(h.cfg, event="fix", kind=group, state=state, id=id, **said(h.cfg, words, at))
+        c = fit[0]
+        id, at = c["id"], c["said"] if state == "off" else c["steps"][-1][1]
+        if words is None and (state == "off" or last(c) == "off"):
+            sys.exit(f"miss-review: {id} was switched off on the owner's word, and comes back only on their word")
+        record(h.cfg, event="fix", kind=group, state=state, id=id, **(said(h.cfg, words, at) if words is not None else {}))
     elif state == "covers":
         id = covers(h, group)
     elif not h.shown or h.shown["kind"] != group:
@@ -681,8 +685,8 @@ def main(argv):
             sys.exit(f"miss-review: {i} is of the group {c['kind']} itself, so it is a return and stands there already")
         record(cfg, event="caused", fix=c["id"], mark=i, how=args[2].strip(), **said(cfg, args[3], h.marks[i]["at"]))
         print(f"{c['id']} caused {i}; the group {c['kind']} comes up again")
-    elif command == "fix" and (len(args) == 2 and args[1] in ("proposed", "covers") or len(args) == 3 and args[1] in ("agreed", "declined", "later", "on", "off")):
-        fix(h, args[0], args[1], (args + [""])[2])
+    elif command == "fix" and (len(args) == 2 and args[1] in ("proposed", "covers", "on") or len(args) == 3 and args[1] in ("agreed", "declined", "later", "on", "off")):
+        fix(h, args[0], args[1], (args + [None])[2])
     elif command == "done" and not args:
         if not h.review or h.shown or h.pending() or h.lists()["unsorted"][1]:
             sys.exit("miss-review: " + h.then())
