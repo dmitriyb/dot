@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Tests of the mandate command and its hooks (headless/.local/bin/mandate) on generated transcripts: what the owner alone can do, what the core holds, and the failures a run can have.
 usage: test_mandate.py [<mandate>]; prints each mismatch, exit 1 on any."""
-import datetime, http.server, json, os, shutil, subprocess, sys, tempfile, threading, time
+import datetime, fcntl, http.server, json, os, shutil, subprocess, sys, tempfile, threading, time
 from concurrent.futures import ThreadPoolExecutor
 DOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", ".."))
 BIN, CONF = os.path.join(DOT, "headless", ".local", "bin"), os.path.join(DOT, "headless", ".claude", "journal")
@@ -381,7 +381,7 @@ def reported(tmp):
     def runs(w):
         code, out = w.run("run-report", "show")
         return json.loads(out)["runs"] if not code else out[-300:]
-    state = lambda w: [(r["label"], r["state"], r["step"], r["steps"], r["share"]) for r in runs(w)]
+    state = lambda w: [(r["label"], r["state"], r["done"], r["steps"], r["spent"], r["limit"]) for r in runs(w)]
     at = lambda w, event: [e["at"] for e in w.log() if e["event"] == event]
 
     w = World(tmp, "reported", on=False)
@@ -390,11 +390,11 @@ def reported(tmp):
     check("a run without a mandate is not reported", runs(w), [])
     w.owner("on", w.file(goal="a secret goal", label="docs"))
     first = runs(w)[0]
-    check("a running one", first, {"label": "docs", "id": at(w, "activated")[0], "state": "running", "at": at(w, "activated")[0], "step": 1, "steps": 2, "share": 0})
+    check("a running one", first, {"label": "docs", "id": at(w, "activated")[0], "state": "running", "at": at(w, "activated")[0], "done": 0, "steps": 2, "spent": 0, "limit": 10})
     w.run("progress", "open", "demo", "one"), w.spends(1), w.done("one")
-    check("its step and its share of the limit", state(w), [("docs", "running", 2, 2, 10)])
+    check("its steps done and what it spent", state(w), [("docs", "running", 1, 2, 1, 10)])
     text = w.run("run-report", "show")[1]
-    check("nothing of the run itself leaves", [x for x in ("demo", "secret", w.root, "one", SID) if x in text], [])
+    check("nothing of the run itself leaves", [x for x in ("demo", "secret", w.root, '"one"', SID) if x in text], [])
     w.line("user", message={"content": [{"type": "text", "text": "[Request interrupted by user]"}]})
     check("interrupted by the owner", state(w)[0][1], "paused")
     w.asks("go on"), w.run("mandate", "accept", "demo")
@@ -403,16 +403,58 @@ def reported(tmp):
     w.run("progress", "open", "demo", "two")
     check("until work goes on", state(w)[0][1], "running")
     w.spends(9)
-    check("the limit is reached", (state(w), runs(w)[0]["at"]), ([("docs", "limit", 2, 2, 100)], at(w, "activated")[0]))
+    check("the limit is reached", (state(w), runs(w)[0]["at"]), ([("docs", "limit", 1, 2, 10, 10)], at(w, "activated")[0]))
     w.owner("on", w.file(goal="a secret goal", label="docs"))
     check("the same mandate typed again is no new occasion", (state(w)[0][1], runs(w)[0]["at"], len(at(w, "activated"))), ("limit", at(w, "activated")[0], 2))
     w.owner("limit", "demo", "20")
-    check("a new limit lets it go on", state(w)[0][1:], ("running", 2, 2, 50))
+    check("a new limit lets it go on", state(w)[0][1:], ("running", 1, 2, 10, 20))
     w.done("two"), w.run("mandate", "accept", "demo")
-    check("accepted, every step behind it", (state(w), runs(w)[0]["at"]), ([("docs", "accepted", 2, 2, 50)], at(w, "accepted")[0]))
+    check("accepted, every step behind it", (state(w), runs(w)[0]["at"]), ([("docs", "accepted", 2, 2, 10, 20)], at(w, "accepted")[0]))
     old = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=25)).isoformat(timespec="milliseconds")
     w.write("runs/demo/log.jsonl", open(w.root + "/runs/demo/log.jsonl").read().replace(at(w, "accepted")[0], old))
     check("a day later no more", runs(w), [])
+
+    w = World(tmp, "reported short")
+    w.done("one"), w.spends(9.5), w.run("mandate", "stop", "demo", "x")
+    check("stopped with too little left for the next step", (state(w), runs(w)[0]["at"]), ([("A", "limit", 1, 2, 9.5, 10)], at(w, "activated")[0]))
+    w.owner("limit", "demo", "200")
+    check("and with the limit it had then, whatever it gets later", state(w), [("A", "limit", 1, 2, 9.5, 10)])
+    with open(w.root + "/runs/demo/accepting", "w") as held:
+        fcntl.flock(held, fcntl.LOCK_SH)
+        check("one that stopped is not being checked", state(w)[0][1], "limit")
+    w = World(tmp, "reported price")
+    w.spends(8.5), w.run("mandate", "stop", "demo", "x")
+    check("what is left pays for the cheaper open step", state(w)[0][1], "stuck")
+    w = World(tmp, "reported open price")
+    w.done("one"), w.spends(8.54), w.run("mandate", "stop", "demo", "x")
+    check("a step that is done costs nothing more", state(w), [("A", "limit", 1, 2, 8.5, 10)])
+    w = World(tmp, "reported near")
+    w.spends(9.5)
+    check("a run that still works is not stopped by its price", state(w)[0][1], "running")
+    w = World(tmp, "reported checking", on=False)
+    w.write("work/in/look.py", "import subprocess, sys\nsubprocess.run([sys.executable, '../bin/run-report', 'show'], stdout=open('../seen', 'w'))\n")
+    w.owner("on", w.file(acceptance={"check": "python3 in/look.py; python3 check.py one two", "expect": "RESULT PASS"}))
+    w.done("one", "two")
+    check("every step done is not yet the final check", state(w)[0][1:4], ("running", 2, 2))
+    path, logged = f"{w.root}/projects/-p/{SID}.jsonl", w.events()
+    with open(w.root + "/runs/demo/accepting", "w") as held:
+        fcntl.flock(held, fcntl.LOCK_SH)
+        os.utime(path, (time.time() - 9999,) * 2), os.utime(held.name, (1767300000,) * 2)
+        check("a long final check is no silence, and began when it began", (state(w)[0][1:4], runs(w)[0]["at"]), (("checking", 2, 2), "2026-01-01T20:40:00+00:00"))
+    check("one that was cut off runs no more", state(w)[0][1], "silent")
+    os.utime(path)
+    check("nor is it in the log, where `held` counts", (state(w)[0][1], w.events()), ("running", logged))
+    w.run("mandate", "accept", "demo")
+    r = json.load(open(w.root + "/seen"))["runs"][0]
+    check("the final check is reported while it runs", (r["state"], r["done"], abs(datetime.datetime.fromisoformat(r["at"]).timestamp() - time.time()) < 20), ("checking", 2, True))
+    check("and its verdict after it", (state(w)[0][1], w.events()[-1]), ("accepted", "accepted"))
+    w = World(tmp, "reported rejected")
+    w.done("one"), w.run("mandate", "accept", "demo")
+    calm = state(w)[0][1]
+    os.utime(f"{w.root}/projects/-p/{SID}.jsonl", (time.time() - 9999,) * 2)
+    just = state(w)[0][1]
+    w.earlier(21)
+    check("a session that dies after a failed final check is silent, but not at once", (calm, just, state(w)[0][1]), ("rejected", "rejected", "silent"))
 
     w = World(tmp, "reported stuck")
     for _ in range(4):
@@ -434,7 +476,7 @@ def reported(tmp):
     w.says("hello", OTHER), w.owner("on", w.file(run="other", label="bot"), sid=OTHER)
     check("two runs, each by its label", [s[:2] for s in state(w)], [("A", "stuck"), ("bot", "running")])
     w.write("runs/demo/plan.json", "{")
-    check("one with broken records is reported as that, the other as it is", ([s for s in state(w)], w.errors().count("run-report demo JSONDecodeError")), ([("A", "broken", 0, 0, 0), ("bot", "running", 1, 2, 0)], 1))
+    check("one with broken records is reported as that, the other as it is", ([s for s in state(w)], w.errors().count("run-report demo JSONDecodeError")), ([("A", "broken", 0, 0, 0, 0), ("bot", "running", 0, 2, 0, 10)], 1))
     w.owner("off", "other", sid=OTHER)
     check("a withdrawn one is not reported", [s[0] for s in state(w)], ["A"])
     w.says("hello", OTHER), w.owner("on", w.file(run="third", label="bot"), sid=OTHER)

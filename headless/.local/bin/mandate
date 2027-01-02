@@ -17,7 +17,7 @@ File: {"run", "dir", "goal", "acceptance": {"check", "expect"}, "limit": M token
 "fixed": [step names], "protected": [files or folders in dir that cannot change],
 "never": [what is forbidden besides the usual],
 "label": the run's name outside this machine, such as in the owner's Telegram; a free letter if there is none}"""
-import collections, datetime, fnmatch, glob, hashlib, importlib.machinery, importlib.util, json, os, re, string, subprocess, sys, time
+import collections, contextlib, datetime, fcntl, fnmatch, glob, hashlib, importlib.machinery, importlib.util, json, os, re, string, subprocess, sys, time
 
 sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.realpath(__file__))
@@ -622,18 +622,41 @@ def uncommitted(folder):
     return f"ATTENTION: not committed in the repository of the run's folder, and the run may change or discard it: {', '.join(l[3:] for l in files[:5])}{f' and {len(files) - 5} more' if len(files) > 5 else ''}\n" if files else ""
 
 
+@contextlib.contextmanager
+def accepting(cfg, run):
+    """Held for as long as the final check runs: unlike a line in the log, a lock goes with a process that is killed."""
+    with open(os.path.join(folder(cfg, run), "accepting"), "w") as f:
+        fcntl.flock(f, fcntl.LOCK_SH)
+        print(os.getpid(), file=f, flush=True)
+        yield
+
+
+def accepting_since(cfg, run):
+    """When the final check that runs now began, or nothing."""
+    try:
+        with open(os.path.join(folder(cfg, run), "accepting")) as f:
+            try:
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return os.fstat(f.fileno()).st_mtime
+    except FileNotFoundError:
+        pass
+    return None
+
+
 def accept(cfg, run):
-    s = standing(cfg, run)
-    m, left = s["mandate"], [n for n in s["mandate"]["fixed"] if s["states"].get(n) != "done"]
-    if s["changed"] or left:
-        ok, out = False, f"changed though fixed: {', '.join(s['changed'])}" if s["changed"] else f"fixed steps not done: {', '.join(left)}"
-    else:
-        broken = [(x["name"], out) for x in s["plan"]["steps"] if s["states"][x["name"]] == "done" for ok, out in [progress.passes(cfg, s["plan"], x)] if not ok]
-        for name, _ in broken:
-            progress.log(cfg, run, step=name, event="failed")
-        ok, out = (False, "\n".join(f"{name} was done and fails now:\n{out}" for name, out in broken)) if broken else progress.passes(cfg, m, m["acceptance"])
-        ok = ok and not [n for n, h in fingerprint(cfg, m["dir"], m["protected"]).items() if h != m["hashes"][n]]
-    progress.log(cfg, run, event="accepted" if ok else "acceptance failed")
+    with accepting(cfg, run):
+        s = standing(cfg, run)
+        m, left = s["mandate"], [n for n in s["mandate"]["fixed"] if s["states"].get(n) != "done"]
+        if s["changed"] or left:
+            ok, out = False, f"changed though fixed: {', '.join(s['changed'])}" if s["changed"] else f"fixed steps not done: {', '.join(left)}"
+        else:
+            broken = [(x["name"], out) for x in s["plan"]["steps"] if s["states"][x["name"]] == "done" for ok, out in [progress.passes(cfg, s["plan"], x)] if not ok]
+            for name, _ in broken:
+                progress.log(cfg, run, step=name, event="failed")
+            ok, out = (False, "\n".join(f"{name} was done and fails now:\n{out}" for name, out in broken)) if broken else progress.passes(cfg, m, m["acceptance"])
+            ok = ok and not [n for n, h in fingerprint(cfg, m["dir"], m["protected"]).items() if h != m["hashes"][n]]
+        progress.log(cfg, run, event="accepted" if ok else "acceptance failed")
     print(out)
     print(report(standing(cfg, run)) + f"\n{run}: ACCEPTED, the mandate has ended" if ok else f"{run}: NOT ACCEPTED")
     return int(not ok)

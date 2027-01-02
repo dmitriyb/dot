@@ -3,7 +3,7 @@
 
 run-report          for the container's entrypoint: a report at once and then every minute, runs or not, since silence means a dead container
 run-report show     what would be sent now, and nothing is sent
-Only what stands in a report leaves the container: the label, the state and four numbers, never a run's name, folder or text."""
+Only what stands in a report leaves the container: the label, the state, two times and four numbers, never a run's name, folder or text."""
 import datetime, importlib.machinery, importlib.util, json, os, sys, time, urllib.error, urllib.request
 
 sys.dont_write_bytecode = True
@@ -15,6 +15,11 @@ journal, progress = mandate.journal, mandate.progress
 utc = lambda t: datetime.datetime.fromtimestamp(t, datetime.timezone.utc).isoformat(timespec="seconds")
 
 
+def granted(events, ended):
+    """The limit a run works under; for one that stopped, the one it had then."""
+    return [e for e in (events[:events.index(ended)] if ended["event"] == "stopped" else events) if e["event"] in ("activated", "limit") and e.get("mtok")][-1]
+
+
 def state(cfg, s, ended, now):
     """(state, since when). `since` tells a second occasion of one state from the first."""
     events = s["events"]
@@ -23,18 +28,25 @@ def state(cfg, s, ended, now):
         return "accepted", ended["at"]
     if s["paused"] and ended["event"] != "stopped":
         return "paused", last["at"]
-    given = [e for e in (events[:events.index(ended)] if ended["event"] == "stopped" else events) if e["event"] in ("activated", "limit") and e.get("mtok")][-1]
-    if s["spent"] >= given["mtok"]:
+    checking = ended["event"] != "stopped" and mandate.accepting_since(cfg, s["mandate"]["run"])
+    if checking:
+        return "checking", utc(checking)
+    given = granted(events, ended)
+    # A session ends a run before its limit when what is left would not pay for even one open step.
+    price = min((x["mtok"] for x in s["plan"]["steps"] if s["states"][x["name"]] != "done"), default=0) if ended["event"] == "stopped" else 0
+    if s["spent"] >= given["mtok"] or given["mtok"] - s["spent"] < price:
         return "limit", given["at"]
     if ended["event"] == "stopped":
         return "stuck", ended["at"]
-    if last["event"] == "acceptance failed":
-        return "rejected", last["at"]
     if last["event"] == "stuck" and not any(journal.moment(e["at"]) > journal.moment(last["at"]) for e in mandate.owner_events(cfg, s["lead"])):
         return "stuck", last["at"]
     main = mandate.transcript(cfg, s["lead"])
     wrote = max(mandate.last_words(cfg, s, now), os.path.getmtime(main)) if main else journal.moment(last["at"]).timestamp()
-    return ("silent", utc(wrote)) if now - wrote >= 60 * cfg["mandate"]["idle_minutes"] else ("running", last["at"])
+    if last["event"] == "acceptance failed":  # the session wrote nothing while the check ran
+        wrote = max(wrote, journal.moment(last["at"]).timestamp())
+    if now - wrote >= 60 * cfg["mandate"]["idle_minutes"]:
+        return "silent", utc(wrote)
+    return "rejected" if last["event"] == "acceptance failed" else "running", last["at"]
 
 
 def one(cfg, run, now):
@@ -46,16 +58,16 @@ def one(cfg, run, now):
     label = progress.load(os.path.join(cfg["runs"], run, "mandate.json")).get("label")
     if not label or ended["event"] == "activated" and mandate.unproven(cfg, events):
         return None
-    out = {"label": label, "id": next(e["at"] for e in events if e["event"] == "activated"), "state": "broken", "at": ended["at"], "step": 0, "steps": 0, "share": 0}
+    out = {"label": label, "id": next(e["at"] for e in events if e["event"] == "activated"), "state": "broken", "at": ended["at"], "done": 0, "steps": 0, "spent": 0, "limit": 0}
     try:
         try:
             s = mandate.standing(cfg, run)
         except ValueError:  # caught in the middle of a write
             time.sleep(0.5)
             s = mandate.standing(cfg, run)
-        names = [x["name"] for x in s["plan"]["steps"]]
         name, since = state(cfg, s, ended, now)
-        return {**out, "state": name, "at": since, "step": names.index(s["current"][0]) + 1 if s["current"] else len(names), "steps": len(names), "share": round(100 * s["spent"] / s["limit"])}
+        return {**out, "state": name, "at": since, "done": sum(s["states"][x["name"]] == "done" for x in s["plan"]["steps"]), "steps": len(s["plan"]["steps"]),
+                "spent": round(s["spent"], 1), "limit": granted(s["events"], ended)["mtok"]}
     except Exception as e:
         failed(cfg, run, e)
         return out
